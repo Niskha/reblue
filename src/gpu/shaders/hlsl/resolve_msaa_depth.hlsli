@@ -1,12 +1,18 @@
 #pragma once
 #include "copy_common.hlsli"
 
+#ifdef __WEBGPU__
+// WebGPU has no binding arrays: the source is one texture in group 1.
+Texture2DMS<float, SAMPLE_COUNT> g_SourceTexture : register(t0, space1);
+#define SOURCE_TEXTURE g_SourceTexture
+#else
 Texture2DMS<float, SAMPLE_COUNT> g_Texture2DMSDescriptorHeap[] : register(t0, space0);
+#define SOURCE_TEXTURE g_Texture2DMSDescriptorHeap[g_PushConstants.ResourceDescriptorIndex]
+#endif
 
 float main(in float4 position : SV_Position, in float2 texCoord : TEXCOORD) : SV_Depth
 {
-    Texture2DMS<float, SAMPLE_COUNT> tex =
-        g_Texture2DMSDescriptorHeap[g_PushConstants.ResourceDescriptorIndex];
+    Texture2DMS<float, SAMPLE_COUNT> tex = SOURCE_TEXTURE;
     uint w, h, samples;
     tex.GetDimensions(w, h, samples);
     int2 coord = min(int2(texCoord * float2(w, h)), int2(w - 1, h - 1));

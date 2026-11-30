@@ -1,7 +1,18 @@
 #include "copy_common.hlsli"
 
+#ifdef __WEBGPU__
+// WebGPU has no binding arrays: the source is one texture in group 1 and the
+// sampler one sampler in group 2.
+Texture2D<float4> g_SourceTexture : register(t0, space1);
+SamplerState g_SourceSampler : register(s0, space2);
+#define SOURCE_TEXTURE g_SourceTexture
+#define SOURCE_SAMPLER g_SourceSampler
+#else
 Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
 SamplerState     g_SamplerDescriptorHeap[]   : register(s0, space3);
+#define SOURCE_TEXTURE g_Texture2DDescriptorHeap[g_PushConstants.ResourceDescriptorIndex]
+#define SOURCE_SAMPLER g_SamplerDescriptorHeap[0]
+#endif
 
 static const uint kMaxBoxTaps = 16u;
 
@@ -34,7 +45,7 @@ float4 AreaAverage(Texture2D<float4> tex, float2 position, float2 uvPerPixel)
 
 float4 main(in float4 position : SV_Position, in float2 texCoord : TEXCOORD) : SV_Target
 {
-    Texture2D<float4> tex = g_Texture2DDescriptorHeap[g_PushConstants.ResourceDescriptorIndex];
+    Texture2D<float4> tex = SOURCE_TEXTURE;
     float2 uvPerPixel = abs(float2(ddx(texCoord.x), ddy(texCoord.y)));
     float3 rgb;
     float a;
@@ -66,7 +77,7 @@ float4 main(in float4 position : SV_Position, in float2 texCoord : TEXCOORD) : S
         }
         else
         {
-            float4 s = tex.Sample(g_SamplerDescriptorHeap[0], texCoord);
+            float4 s = tex.Sample(SOURCE_SAMPLER, texCoord);
             rgb = s.rgb;
             a = s.a;
         }

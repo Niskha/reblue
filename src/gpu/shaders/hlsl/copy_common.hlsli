@@ -3,8 +3,9 @@
 struct PushConstants
 {
     // Primary bindless SRV slot (every helper PS reads this).
-#ifdef __spirv__
-    // Vulkan: block sits at [24,40) of the shared push range.
+#if defined(__spirv__) && !defined(__WEBGPU__)
+    // Vulkan: block sits at [24,40) of the shared push range. WebGPU's push
+    // constants are a uniform of their own, so there it starts at 0.
     [[vk::offset(24)]]
 #endif
     uint  ResourceDescriptorIndex;

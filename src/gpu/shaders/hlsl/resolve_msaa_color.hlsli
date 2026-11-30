@@ -5,12 +5,18 @@
 // heap. plume creates a Texture2DMS SRV automatically when the source
 // texture's sampleCount > 1. Declaring the heap as Texture2DMS here reads
 // that descriptor correctly (mirrors UR's g_Texture2DMSDescriptorHeap).
+#ifdef __WEBGPU__
+// WebGPU has no binding arrays: the source is one texture in group 1.
+Texture2DMS<float4, SAMPLE_COUNT> g_SourceTexture : register(t0, space1);
+#define SOURCE_TEXTURE g_SourceTexture
+#else
 Texture2DMS<float4, SAMPLE_COUNT> g_Texture2DMSDescriptorHeap[] : register(t0, space0);
+#define SOURCE_TEXTURE g_Texture2DMSDescriptorHeap[g_PushConstants.ResourceDescriptorIndex]
+#endif
 
 float4 main(in float4 position : SV_Position, in float2 texCoord : TEXCOORD) : SV_Target
 {
-    Texture2DMS<float4, SAMPLE_COUNT> tex =
-        g_Texture2DMSDescriptorHeap[g_PushConstants.ResourceDescriptorIndex];
+    Texture2DMS<float4, SAMPLE_COUNT> tex = SOURCE_TEXTURE;
     uint w, h, samples;
     tex.GetDimensions(w, h, samples);
     int2 coord = min(int2(texCoord * float2(w, h)), int2(w - 1, h - 1));

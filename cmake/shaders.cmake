@@ -36,6 +36,21 @@ function(reblue_host_shader STEM PROFILE)
             set(spv "${REBLUE_GEN_DIR}/src/gpu/shaders/hlsl/${STEM}.hlsl.wgsl.spv")
             set(wgsl "${REBLUE_GEN_DIR}/src/gpu/shaders/hlsl/${STEM}.hlsl.wgsl")
             set(out "${REBLUE_GEN_DIR}/src/gpu/shaders/hlsl/${STEM}.hlsl.wgsl.h")
+            # A hand-written <stem>.wgsl stands in where naga can't convert.
+            if(EXISTS "${REBLUE_HLSL_DIR}/${STEM}.wgsl")
+                add_custom_command(
+                    OUTPUT "${out}"
+                    COMMAND ${CMAKE_COMMAND} -DWGSL=${REBLUE_HLSL_DIR}/${STEM}.wgsl
+                            -DOUTPUT=${out} -DVAR_NAME=g_${STEM}_wgsl
+                            -P "${PROJECT_SOURCE_DIR}/cmake/wgsl.cmake"
+                    DEPENDS "${REBLUE_HLSL_DIR}/${STEM}.wgsl" "${PROJECT_SOURCE_DIR}/cmake/wgsl.cmake"
+                    COMMENT "Embedding ${STEM}.wgsl"
+                    VERBATIM)
+                foreach(target IN LISTS ${target_list})
+                    target_sources(${target} PRIVATE "${out}")
+                endforeach()
+                continue()
+            endif()
             add_custom_command(
                 OUTPUT "${out}"
                 COMMAND ${REBLUE_DXC}
