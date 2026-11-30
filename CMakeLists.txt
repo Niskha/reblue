@@ -9,6 +9,9 @@ include(CMakeDependentOption)
 
 cmake_dependent_option(REBLUE_D3D12
     "Build the D3D12 renderer backend (OFF selects Vulkan)" ON "WIN32" OFF)
+# Browser builds (Emscripten) have WebGPU only, through plume's WebGPU backend.
+cmake_dependent_option(REBLUE_WEBGPU
+    "Build the WebGPU renderer backend (browser builds)" ON "EMSCRIPTEN" OFF)
 cmake_dependent_option(REBLUE_VULKAN_EXE
     "Build reblue_vk.exe alongside the D3D12 one" ON "WIN32;REBLUE_D3D12" OFF)
 option(REBLUE_BUILD_INSTALLER "Build the built-in first-run disc installer" ON)
@@ -24,8 +27,12 @@ endif()
 if(REBLUE_VULKAN_EXE)
     list(APPEND REBLUE_TARGETS reblue_vk)
 endif()
+set(REBLUE_WEBGPU_TARGETS "")
+if(REBLUE_WEBGPU)
+    set(REBLUE_WEBGPU_TARGETS reblue)
+endif()
 set(REBLUE_VULKAN_TARGETS ${REBLUE_TARGETS})
-if(REBLUE_D3D12)
+if(REBLUE_D3D12 OR REBLUE_WEBGPU)
     list(REMOVE_ITEM REBLUE_VULKAN_TARGETS reblue)
 endif()
 
@@ -226,6 +233,10 @@ if(WIN32)
             VERBATIM)
     endforeach()
 endif()
+
+foreach(target IN LISTS REBLUE_WEBGPU_TARGETS)
+    target_compile_definitions(${target} PRIVATE REBLUE_WEBGPU)
+endforeach()
 
 foreach(target IN LISTS REBLUE_D3D12_TARGETS)
     target_compile_definitions(${target} PRIVATE REBLUE_D3D12)

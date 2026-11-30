@@ -126,6 +126,15 @@ ToRenderWindow(const rex::NativeWindow &native) {
   return out;
 }
 
+#elif defined(__EMSCRIPTEN__)
+
+// plume's WebGPU backend draws into a canvas named by CSS selector. The page
+// provides #canvas, which is also the one SDL's Emscripten video driver uses.
+std::optional<plume::RenderWindow>
+ToRenderWindow(const rex::NativeWindow &) {
+  return plume::RenderWindow{"#canvas"};
+}
+
 #else
 
 std::optional<plume::RenderWindow>

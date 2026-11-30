@@ -7,8 +7,13 @@ include("${CMAKE_CURRENT_LIST_DIR}/shaders.cmake")
 # command line, so every commit would rebuild the whole target.
 reblue_write_build_info("${REBLUE_GEN_DIR}/core/build_info.h")
 
+if(CMAKE_CROSSCOMPILING)
+    set(reblue_recomp "${REBLUE_XENOSRECOMP_TOOL}")
+else()
+    set(reblue_recomp XenosRecomp)
+endif()
 reblue_shader_cache(
-    RECOMP_TARGET XenosRecomp
+    RECOMP_TARGET ${reblue_recomp}
     INPUT_DIR     "${CMAKE_CURRENT_SOURCE_DIR}/assets"
     INCLUDE_FILE  "${REBLUE_SHADER_COMMON_H}"
     OUTPUT_CPP    "${REBLUE_GEN_DIR}/shader_cache.cpp")

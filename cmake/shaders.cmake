@@ -10,17 +10,49 @@ if(NOT REBLUE_DXC)
 endif()
 message(STATUS "reblue: dxc at ${REBLUE_DXC}")
 
+# The WebGPU backend's host shaders go through SPIR-V to WGSL with naga.
+if(REBLUE_WEBGPU)
+    find_program(REBLUE_NAGA naga REQUIRED)
+    message(STATUS "reblue: naga at ${REBLUE_NAGA}")
+endif()
+
 set(REBLUE_HLSL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/shaders/hlsl")
 
 # reblue_host_shader(<stem> <profile> [dxc args...]) emits
-# <stem>.hlsl.<dxil|spirv>.h exposing g_<stem>_<dxil|spirv>, once per backend
+# <stem>.hlsl.<dxil|spirv|wgsl>.h exposing g_<stem>_<dxil|spirv|wgsl>, once per backend
 # in the build, and adds each header to the exes that consume that form.
 function(reblue_host_shader STEM PROFILE)
     # dxc emits no header deps, so every sibling .hlsli is listed by hand.
     file(GLOB hlsl_includes "${REBLUE_HLSL_DIR}/*.hlsli")
 
-    foreach(target_list IN ITEMS REBLUE_D3D12_TARGETS REBLUE_VULKAN_TARGETS)
+    foreach(target_list IN ITEMS REBLUE_D3D12_TARGETS REBLUE_VULKAN_TARGETS REBLUE_WEBGPU_TARGETS)
         if(NOT ${target_list})
+            continue()
+        endif()
+
+        if(target_list STREQUAL "REBLUE_WEBGPU_TARGETS")
+            # WebGPU's clip space is D3D's, so no Y inversion. __WEBGPU__ selects
+            # the shaders' fixed bindings in place of the bindless heaps.
+            set(spv "${REBLUE_GEN_DIR}/src/gpu/shaders/hlsl/${STEM}.hlsl.wgsl.spv")
+            set(wgsl "${REBLUE_GEN_DIR}/src/gpu/shaders/hlsl/${STEM}.hlsl.wgsl")
+            set(out "${REBLUE_GEN_DIR}/src/gpu/shaders/hlsl/${STEM}.hlsl.wgsl.h")
+            add_custom_command(
+                OUTPUT "${out}"
+                COMMAND ${REBLUE_DXC}
+                        -T ${PROFILE} -HV 2021 -all-resources-bound
+                        -Wno-ignored-attributes -spirv -fvk-use-dx-layout -D __WEBGPU__
+                        -I "${CMAKE_CURRENT_SOURCE_DIR}"
+                        -Fo "${spv}" "${REBLUE_HLSL_DIR}/${STEM}.hlsl" ${ARGN}
+                COMMAND ${CMAKE_COMMAND} -DNAGA=${REBLUE_NAGA} -DINPUT=${spv}
+                        -DWGSL=${wgsl} -DOUTPUT=${out} -DVAR_NAME=g_${STEM}_wgsl
+                        -P "${PROJECT_SOURCE_DIR}/cmake/wgsl.cmake"
+                DEPENDS "${REBLUE_HLSL_DIR}/${STEM}.hlsl" ${hlsl_includes} "${REBLUE_SHADER_COMMON_H}"
+                        "${PROJECT_SOURCE_DIR}/cmake/wgsl.cmake"
+                COMMENT "Compiling ${STEM}.hlsl (${PROFILE}, wgsl)"
+                VERBATIM)
+            foreach(target IN LISTS ${target_list})
+                target_sources(${target} PRIVATE "${out}")
+            endforeach()
             continue()
         endif()
 

@@ -7,11 +7,27 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(PLUME_SDL_VULKAN_ENABLED ON CACHE BOOL "" FORCE)
 endif()
+# plume's WebGPU backend proxies device calls from other threads to the page's
+# main thread (plume_device_thread.h), code it compiles only with -pthread.
+if(EMSCRIPTEN)
+    string(APPEND CMAKE_C_FLAGS " -pthread")
+    string(APPEND CMAKE_CXX_FLAGS " -pthread")
+endif()
 add_subdirectory(plume EXCLUDE_FROM_ALL)
 
-add_subdirectory(XenosRecomp EXCLUDE_FROM_ALL)
-target_compile_definitions(XenosRecomp PRIVATE REBLUE_RECOMP)
-target_precompile_headers(XenosRecomp PRIVATE <fmt/format.h>)
+# The shader recompiler runs at build time, so a cross build (Emscripten) takes a
+# native one from outside, as the SDK does with its codegen tool.
+if(CMAKE_CROSSCOMPILING)
+    set(REBLUE_XENOSRECOMP_TOOL "" CACHE FILEPATH
+        "Native XenosRecomp executable, for builds whose target can't run it")
+    if(NOT REBLUE_XENOSRECOMP_TOOL)
+        message(FATAL_ERROR "Cross builds need -DREBLUE_XENOSRECOMP_TOOL=<native XenosRecomp>")
+    endif()
+else()
+    add_subdirectory(XenosRecomp EXCLUDE_FROM_ALL)
+    target_compile_definitions(XenosRecomp PRIVATE REBLUE_RECOMP)
+    target_precompile_headers(XenosRecomp PRIVATE <fmt/format.h>)
+endif()
 
 if(NOT TARGET xxHash::xxhash)
     set(XXHASH_BUILD_XXHSUM OFF CACHE BOOL "" FORCE)
