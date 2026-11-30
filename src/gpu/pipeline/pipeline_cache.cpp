@@ -31,7 +31,9 @@ constexpr u64 kBDFurPSHash = 0xD94FD5175EEE4951ull;
 // Size tripwire next to the raw-byte hash: forces a deliberate review on any
 // PipelineState field add/remove/reorder. Replace the literal if the struct
 // legitimately changes (and update the CSV schema + regenerate the PSO cache).
-static_assert(sizeof(PipelineState) == 0x9C,
+// The three shader/declaration pointers lead it, so a 32-bit build (wasm32)
+// has 12 bytes less.
+static_assert(sizeof(PipelineState) == 0x9C - 3 * (8 - sizeof(void *)),
               "PipelineState size changed: update kCSVHeader/CsvRow + "
               "tools/shader_cache/pso_cache_to_header.py and regenerate "
               "cache/pipeline_state_cache.h.");
@@ -251,8 +253,9 @@ std::unique_ptr<plume::RenderPipeline> Build(const PipelineState &state) {
   desc.inputSlots = inputSlots;
   desc.inputSlotsCount = inputSlotCount;
 
-#if defined(REBLUE_D3D12)
-  // Spec constants are baked by the DXC linker in GetOrLinkShader, not the PSO.
+#if defined(REBLUE_D3D12) || defined(REBLUE_WEBGPU)
+  // Spec constants are baked by the DXC linker in GetOrLinkShader (WebGPU: one
+  // WGSL module per variant), not the PSO.
   desc.specConstants = nullptr;
   desc.specConstantsCount = 0;
 

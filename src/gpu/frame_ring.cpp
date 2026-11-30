@@ -59,10 +59,13 @@ void BeginCommandList(VideoState &s) {
     s.null_texture_barriers_submitted = true;
   }
   s.command_list->setGraphicsPipelineLayout(s.pipeline_layout.get());
+#if !defined(REBLUE_WEBGPU)
+  // WebGPU binds each draw's fetch slots instead (gpu/webgpu_bindings.h).
   s.command_list->setGraphicsDescriptorSet(s.texture_descriptor_set.get(), 0);
   s.command_list->setGraphicsDescriptorSet(s.texture_descriptor_set.get(), 1);
   s.command_list->setGraphicsDescriptorSet(s.texture_descriptor_set.get(), 2);
   s.command_list->setGraphicsDescriptorSet(s.sampler_descriptor_set.get(), 3);
+#endif
   GpuTimerBegin(s.device.get(), s.command_list);
   s.command_list_open = true;
   s.dirtyStates.vertexStreamFirst = 0;

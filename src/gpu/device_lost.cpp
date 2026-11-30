@@ -14,7 +14,8 @@
 #include <format>
 
 #include <plume_render_interface.h>
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+#elif defined(REBLUE_D3D12)
 #include <plume_d3d12.h>
 #else
 #include <plume_vulkan.h>
@@ -81,7 +82,18 @@ bool ReportDeviceLost(const char *context, const char *reason, u32 code) {
 
 } // namespace
 
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+// WebGPU reports a lost device through plume's isLost() (the page's
+// device.lost promise), which any thread may ask.
+bool CheckDeviceRemoved(const char *context) {
+  if (g_device_lost_reported.load(std::memory_order_acquire))
+    return true;
+  auto &s = state();
+  if (!s.device || !s.device->isLost())
+    return false;
+  return ReportDeviceLost(context, "WebGPU device lost", 0);
+}
+#elif defined(REBLUE_D3D12)
 bool CheckDeviceRemoved(const char *context) {
   if (g_device_lost_reported.load(std::memory_order_acquire))
     return true;

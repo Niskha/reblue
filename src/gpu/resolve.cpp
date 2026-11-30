@@ -24,6 +24,9 @@
 #include "core/logging.h"
 #include "core/memory_helpers.h"
 #include "gpu/backend.h"
+#if defined(REBLUE_WEBGPU)
+#include "gpu/webgpu_bindings.h"
+#endif
 #include "gpu/d3d.h"
 #include "gpu/format.h"
 #include "gpu/output.h"
@@ -225,6 +228,11 @@ bool CopySurfaceToTextureLocked(VideoState &s, GuestTexture *src,
     s.command_list->setGraphicsPushConstants(kCopyPushConstantRangeIndex, &push,
                                              kCopyPushConstantByteOffset,
                                              sizeof(push));
+#if defined(REBLUE_WEBGPU)
+    // A depth source binds as unfilterable on WebGPU, which only a
+    // non-filtering sampler may sample: the point sampler at slot 1.
+    BindCopySource(s, descriptor_index, depth_dst ? 1u : 0u);
+#endif
     s.command_list->drawInstanced(3, 1, 0, 0);
 
     s.command_list->setFramebuffer(nullptr);

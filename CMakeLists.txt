@@ -98,6 +98,11 @@ function(reblue_backend_sources)
     reblue_add_sources(REBLUE_TARGETS ${ARGN})
 endfunction()
 
+# For sources that only compile against the WebGPU backend.
+function(reblue_webgpu_sources)
+    reblue_add_sources(REBLUE_WEBGPU_TARGETS ${ARGN})
+endfunction()
+
 # For sources that only compile against the D3D12 backend.
 function(reblue_d3d12_sources)
     reblue_add_sources(REBLUE_D3D12_TARGETS ${ARGN})
@@ -236,6 +241,10 @@ endif()
 
 foreach(target IN LISTS REBLUE_WEBGPU_TARGETS)
     target_compile_definitions(${target} PRIVATE REBLUE_WEBGPU)
+    # plume's WebGPU device is requested by the page before main() runs.
+    target_link_options(${target} PRIVATE
+        "--pre-js=${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/plume/plume_webgpu_device.js"
+        "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$addRunDependency,$removeRunDependency")
 endforeach()
 
 foreach(target IN LISTS REBLUE_D3D12_TARGETS)

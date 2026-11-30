@@ -21,10 +21,24 @@
 
 namespace bd::gpu {
 
-// REBLUE_D3D12 builds are D3D12 only, every other build Vulkan only. g_vulkan
-// is constexpr so the other backend's code folds away entirely. The build emits
-// only the active backend's host-shader blobs (see cmake/shaders.cmake).
-#if defined(REBLUE_D3D12)
+// REBLUE_D3D12 builds are D3D12 only, REBLUE_WEBGPU builds (the browser)
+// WebGPU only, every other build Vulkan only. g_vulkan is constexpr so the
+// other backend's code folds away entirely. The build emits only the active
+// backend's host-shader blobs (see cmake/shaders.cmake).
+//
+// WebGPU binds like D3D12: guest constants through root descriptors (plume's
+// WebGPU backend makes them bind group 0 with dynamic offsets), not device
+// addresses, so REBLUE_ROOT_DESCRIPTORS selects that binding model for both.
+#if defined(REBLUE_D3D12) || defined(REBLUE_WEBGPU)
+#define REBLUE_ROOT_DESCRIPTORS 1
+#endif
+
+#if defined(REBLUE_WEBGPU)
+inline constexpr bool g_vulkan = false;
+inline constexpr plume::RenderShaderFormat kHostShaderFormat =
+    plume::RenderShaderFormat::WGSL;
+#define REBLUE_BLOB_SYMBOL(name) g_##name##_wgsl
+#elif defined(REBLUE_D3D12)
 inline constexpr bool g_vulkan = false;
 inline constexpr plume::RenderShaderFormat kHostShaderFormat =
     plume::RenderShaderFormat::DXIL;
@@ -50,7 +64,7 @@ inline constexpr bool g_mvk = false;
 
 // One shared VERTEX|PIXEL push constant range, since VUID 00292 lets a stage
 // appear in only one: guest addresses at [0,24), copy helper block at [24,40).
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_ROOT_DESCRIPTORS)
 inline constexpr u32 kCopyPushConstantRangeIndex = 0;
 inline constexpr u32 kCopyPushConstantByteOffset = 0;
 #else

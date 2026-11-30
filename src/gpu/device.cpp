@@ -23,7 +23,10 @@
 
 #include <plume_render_interface.h>
 #include <plume_render_interface_builders.h>
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+#include <emscripten/threading.h>
+#include <plume_device_thread.h>
+#elif defined(REBLUE_D3D12)
 #include <plume_d3d12.h>
 #else
 #include <plume_vulkan.h>
@@ -56,7 +59,9 @@
 #include "platform/platform.h"
 
 namespace plume {
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+extern std::unique_ptr<RenderInterface> CreateWebGPUInterface();
+#elif defined(REBLUE_D3D12)
 extern std::unique_ptr<RenderInterface> CreateD3D12Interface();
 #else
 extern std::unique_ptr<RenderInterface> CreateVulkanInterface();
@@ -201,7 +206,7 @@ bool CreateBackBufferTexture(VideoState &s, GuestTexture *bb, u32 w, u32 h) {
   view_desc.mipLevels = 1;
   auto view = texture->createTextureView(view_desc);
   if (!view
-#if !defined(REBLUE_D3D12)
+#if !defined(REBLUE_D3D12) && !defined(REBLUE_WEBGPU)
       || static_cast<plume::VulkanTextureView *>(view.get())->vk == VK_NULL_HANDLE
       || static_cast<plume::VulkanTexture *>(texture.get())->imageView ==
              VK_NULL_HANDLE
@@ -237,7 +242,10 @@ bool CreateBackBufferTexture(VideoState &s, GuestTexture *bb, u32 w, u32 h) {
 // accepts stands in for one. plume probes shader model 6.0 alone, so its
 // cached shaderModel says nothing.
 std::string DescribeBackend(plume::RenderDevice *device) {
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+  (void)device;
+  return "WebGPU";
+#elif defined(REBLUE_D3D12)
   auto *dev = static_cast<plume::D3D12Device *>(device);
   static const D3D_FEATURE_LEVEL kLevels[] = {
       D3D_FEATURE_LEVEL_12_2, D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0,
@@ -340,7 +348,18 @@ bool Video::CreateHostDevice(const rex::NativeWindow &window, u32 window_w,
       s.input_slots[i].index = i;
     }
 
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+    // WebGPU lives on the page's main thread. The renderer runs on a guest
+    // thread, so plume's device-thread proxy forwards every call there.
+    s.render_iface = plume::CreateDeviceThreadInterface(
+        plume::CreateEmscriptenDeviceThread(
+            emscripten_main_runtime_thread_id()),
+        [] { return plume::CreateWebGPUInterface(); });
+    if (!s.render_iface) {
+      REXBD_ERROR("Plume WebGPU interface creation failed");
+      return false;
+    }
+#elif defined(REBLUE_D3D12)
     s.render_iface = plume::CreateD3D12Interface();
     if (!s.render_iface) {
       REXBD_ERROR("Plume CreateD3D12Interface failed");
@@ -364,7 +383,7 @@ bool Video::CreateHostDevice(const rex::NativeWindow &window, u32 window_w,
     }
 #if defined(REBLUE_D3D12)
     DenyExpectedDebugMessages(s.device.get());
-#else
+#elif !defined(REBLUE_WEBGPU)
     InitVulkanPipelineCache(s.device.get());
 #endif
     s.backend_info = DescribeBackend(s.device.get());
@@ -702,7 +721,7 @@ void Video::Shutdown() {
 
   auto &s = state();
 
-#if !defined(REBLUE_D3D12)
+#if !defined(REBLUE_D3D12) && !defined(REBLUE_WEBGPU)
   ShutdownVulkanPipelineCache();
 #endif
 
@@ -878,7 +897,9 @@ CreateHostBuffer(plume::RenderDevice *device,
   // the backend handle. GPU_UPLOAD makes that reachable: DEVICE_LOCAL and
   // HOST_VISIBLE are requiredFlags, so unlike UPLOAD it has no fallback heap.
   if (!buffer
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+  // Behind the device-thread proxy: no backend handle to inspect.
+#elif defined(REBLUE_D3D12)
       || static_cast<plume::D3D12Buffer *>(buffer.get())->d3d == nullptr
 #else
       || static_cast<plume::VulkanBuffer *>(buffer.get())->vk == VK_NULL_HANDLE
@@ -905,7 +926,9 @@ CreateHostTexture(plume::RenderDevice *device,
   }
   auto texture = device->createTexture(desc);
   if (!texture
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+  // Behind the device-thread proxy: no backend handle to inspect.
+#elif defined(REBLUE_D3D12)
       || static_cast<plume::D3D12Texture *>(texture.get())->d3d == nullptr
 #else
       ||
@@ -935,7 +958,9 @@ CreateHostGraphicsPipeline(plume::RenderDevice *device,
   // vkCreateGraphicsPipelines/CreatePipelineState still hands back a live
   // wrapper holding a null pipeline, which only faults later at bind time.
   if (!pipeline
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+  // Behind the device-thread proxy, and built when first drawn with.
+#elif defined(REBLUE_D3D12)
       || static_cast<plume::D3D12GraphicsPipeline *>(pipeline.get())->d3d ==
              nullptr
 #else
@@ -987,7 +1012,9 @@ u32 Video::OutputHeight() {
 }
 
 const char *Video::BackendName() {
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+  return "WebGPU";
+#elif defined(REBLUE_D3D12)
   return "D3D12";
 #else
   return "Vulkan";

@@ -94,6 +94,10 @@ ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups);
 // and the caller can skip the upload + root rebind.
 ConstantAllocation UploadSharedConstants(u32 device_guest);
 
+// The block UploadSharedConstants last built (WebGPU binds the textures and
+// samplers its fetch slots name).
+const SharedConstants &CurrentSharedConstants();
+
 // Root bindings do not survive begin(), so this drops the 'shared CB still
 // bound' reuse gate. Call on every command list reset.
 void InvalidateSharedBinding();

@@ -26,6 +26,9 @@
 #include "gpu/format.h"
 #include "gpu/pipeline/pipeline_cache.h"
 #include "gpu/pipeline/pso_recorder.h"
+#if defined(REBLUE_WEBGPU)
+#include "gpu/webgpu_bindings.h"
+#endif
 
 namespace bd::gpu {
 namespace {
@@ -275,7 +278,7 @@ bool Video::FlushRenderStateLocked(u32 device_guest) {
           UploadVertexShaderConstants(device_guest, s.vsConstantGroups);
       s.vsConstantGroups = 0;
       if (vs_alloc.size) {
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_ROOT_DESCRIPTORS)
         s.command_list->setGraphicsRootDescriptor(vs_alloc.ref, 0);
 #else
         s.command_list->setGraphicsPushConstants(
@@ -289,7 +292,7 @@ bool Video::FlushRenderStateLocked(u32 device_guest) {
           UploadPixelShaderConstants(device_guest, s.psConstantGroups);
       s.psConstantGroups = 0;
       if (ps_alloc.size) {
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_ROOT_DESCRIPTORS)
         s.command_list->setGraphicsRootDescriptor(ps_alloc.ref, 1);
 #else
         s.command_list->setGraphicsPushConstants(kGuestPushConstantRangeIndex,
@@ -305,7 +308,7 @@ bool Video::FlushRenderStateLocked(u32 device_guest) {
     // byte-identical to the one already bound on this list.
     auto sc_alloc = UploadSharedConstants(device_guest);
     if (sc_alloc.size) {
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_ROOT_DESCRIPTORS)
       s.command_list->setGraphicsRootDescriptor(sc_alloc.ref, 2);
 #else
       s.command_list->setGraphicsPushConstants(kGuestPushConstantRangeIndex,
@@ -313,6 +316,11 @@ bool Video::FlushRenderStateLocked(u32 device_guest) {
                                                2 * sizeof(u64), sizeof(u64));
 #endif
     }
+#if defined(REBLUE_WEBGPU)
+    // No bindless heaps: the fetch slots' textures and samplers are bound as
+    // fixed bindings, from the block just built.
+    BindFetchSlots(s, CurrentSharedConstants());
+#endif
   }
 
   // Lens flare occlusion count: the counter UAV (root descriptor 3 on D3D12,
@@ -321,7 +329,7 @@ bool Video::FlushRenderStateLocked(u32 device_guest) {
   if (s.occlusion_counting) {
     const u32 slot = s.frame.load(std::memory_order_relaxed);
     if (s.occlusion_counter[slot]) {
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_ROOT_DESCRIPTORS)
       s.command_list->setGraphicsRootDescriptor(
           s.occlusion_counter[slot]->at(0), 3);
 #else

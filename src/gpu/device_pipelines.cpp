@@ -17,10 +17,25 @@
 #include "core/logging.h"
 #include "gpu/backend.h"
 #include "gpu/bindless_allocator.h"
+#if defined(REBLUE_WEBGPU)
+#include "gpu/webgpu_bindings.h"
+#endif
 #include "gpu/format.h"
 #include "gpu/settings.h"
 
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+#include "src/gpu/shaders/hlsl/copy_color_ps.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/copy_depth_ps.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/copy_vs.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/gamma_correction_ps.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/pfx_occlusion_count_ps.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/resolve_msaa_color_2x.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/resolve_msaa_color_4x.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/resolve_msaa_color_8x.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/resolve_msaa_depth_2x.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/resolve_msaa_depth_4x.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/resolve_msaa_depth_8x.hlsl.wgsl.h"
+#elif defined(REBLUE_D3D12)
 #include "src/gpu/shaders/hlsl/copy_color_ps.hlsl.dxil.h"
 #include "src/gpu/shaders/hlsl/copy_depth_ps.hlsl.dxil.h"
 #include "src/gpu/shaders/hlsl/copy_vs.hlsl.dxil.h"
@@ -156,7 +171,14 @@ bool BuildPipelineLayout(VideoState &s) {
   tex_set_builder.addTexture(0, kBindlessTextureCount);
   tex_set_builder.end(true, kBindlessTextureCount);
 
+#if defined(REBLUE_WEBGPU)
+  // No binding arrays: the heaps only record what each index holds, and draws
+  // bind their fetch slots' textures and samplers as fixed bindings
+  // (gpu/webgpu_bindings.h).
+  s.texture_descriptor_set = CreateRecordingDescriptorSet(kBindlessTextureCount);
+#else
   s.texture_descriptor_set = tex_set_builder.create(s.device.get());
+#endif
   if (!s.texture_descriptor_set) {
     REXBD_ERROR("Plume createDescriptorSet for bindless textures failed");
     return false;
@@ -169,18 +191,24 @@ bool BuildPipelineLayout(VideoState &s) {
     return false;
   }
 
+#if !defined(REBLUE_WEBGPU)
   // space 0 (Texture2D[]), space 1 (Texture3D[]), space 2 (TextureCube[]).
   // All three runtime-bind to the same physical s.texture_descriptor_set.
   layout_builder.addDescriptorSet(tex_set_builder);
   layout_builder.addDescriptorSet(tex_set_builder);
   layout_builder.addDescriptorSet(tex_set_builder);
+#endif
 
   plume::RenderDescriptorSetBuilder sampler_set_builder;
   sampler_set_builder.begin();
   sampler_set_builder.addSampler(0, kBindlessSamplerCount);
   sampler_set_builder.end(true, kBindlessSamplerCount);
 
+#if defined(REBLUE_WEBGPU)
+  s.sampler_descriptor_set = CreateRecordingDescriptorSet(kBindlessSamplerCount);
+#else
   s.sampler_descriptor_set = sampler_set_builder.create(s.device.get());
+#endif
   if (!s.sampler_descriptor_set) {
     REXBD_ERROR("Plume createDescriptorSet for bindless samplers failed");
     return false;
@@ -208,9 +236,35 @@ bool BuildPipelineLayout(VideoState &s) {
   }
   s.sampler_descriptor_set->setSampler(1, s.point_sampler.get());
 
+#if defined(REBLUE_WEBGPU)
+  // Group 0: the constant buffers, as root descriptors (plume's WebGPU backend
+  // binds them there, in place of this empty set, at dynamic offsets): VS b0,
+  // PS b1, Shared b2, and the sun occlusion counter at binding 3. Groups 1 and
+  // 2: the fetch slots. Group 3: the copy helpers' push constants.
+  plume::RenderDescriptorSetBuilder root_group_builder;
+  root_group_builder.begin();
+  root_group_builder.end();
+  layout_builder.addDescriptorSet(root_group_builder);
+  const plume::RenderDescriptorSetDesc fetch_textures = FetchTextureSetDesc();
+  const plume::RenderDescriptorSetDesc fetch_samplers = FetchSamplerSetDesc();
+  layout_builder.addDescriptorSet(fetch_textures);
+  layout_builder.addDescriptorSet(fetch_samplers);
+  layout_builder.addRootDescriptor(
+      0, 0, plume::RenderRootDescriptorType::CONSTANT_BUFFER);
+  layout_builder.addRootDescriptor(
+      1, 0, plume::RenderRootDescriptorType::CONSTANT_BUFFER);
+  layout_builder.addRootDescriptor(
+      2, 0, plume::RenderRootDescriptorType::CONSTANT_BUFFER);
+  layout_builder.addRootDescriptor(
+      3, 0, plume::RenderRootDescriptorType::UNORDERED_ACCESS);
+  layout_builder.addPushConstant(0, 0, sizeof(u32) * 4,
+                                 plume::RenderShaderStageFlag::PIXEL);
+#else
   layout_builder.addDescriptorSet(sampler_set_builder);
+#endif
 
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+#elif defined(REBLUE_D3D12)
   // VS/PS/Shared CBVs.
   layout_builder.addRootDescriptor(
       0, 4, plume::RenderRootDescriptorType::CONSTANT_BUFFER);

@@ -9,6 +9,7 @@
  *            See LICENSE file in the project root for full license text.
  */
 #include "core/cvar_table.h"
+#include "gpu/backend.h"
 #include "gpu/frame.h"
 
 #include <algorithm>
@@ -49,7 +50,7 @@ void Occlusion::Begin() {
     s.occlusion_readback[slot] = CreateHostBuffer(
         s.device.get(), plume::RenderBufferDesc::ReadbackBuffer(4),
         "occlusion-readback");
-#if !defined(REBLUE_D3D12)
+#if !defined(REBLUE_ROOT_DESCRIPTORS)
     // Safe to update: the set has never been bound before this point.
     if (s.occlusion_counter[slot] && s.occlusion_descriptor_set[slot]) {
       s.occlusion_descriptor_set[slot]->setBuffer(

@@ -26,6 +26,9 @@
 #include "core/logging.h"
 #include "engine/engine.h"
 #include "gpu/backend.h"
+#if defined(REBLUE_WEBGPU)
+#include "gpu/webgpu_bindings.h"
+#endif
 #include "gpu/constant_buffers.h"
 #include "gpu/frame_gpu_timer.h"
 #include "gpu/output.h"
@@ -187,6 +190,9 @@ void RecordPresentPass(VideoState &s, GuestTexture *rt,
   s.command_list->setGraphicsPushConstants(kCopyPushConstantRangeIndex, &pc,
                                            kCopyPushConstantByteOffset,
                                            sizeof(pc));
+#if defined(REBLUE_WEBGPU)
+  BindCopySource(s, gamma_src_desc, 0);
+#endif
   s.command_list->drawInstanced(3, 1, 0, 0);
 
   s.command_list->setViewports(plume::RenderViewport(

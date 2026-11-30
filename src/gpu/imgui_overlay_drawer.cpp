@@ -26,7 +26,10 @@
 #include "gpu/device.h"
 #include "gpu/texture_upload.h"
 
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+#include "src/gpu/shaders/hlsl/imgui_ps.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/imgui_vs.hlsl.wgsl.h"
+#elif defined(REBLUE_D3D12)
 #include "src/gpu/shaders/hlsl/imgui_ps.hlsl.dxil.h"
 #include "src/gpu/shaders/hlsl/imgui_vs.hlsl.dxil.h"
 #else
@@ -147,6 +150,16 @@ bool ImGuiOverlayDrawer::UploadRGBA8Texture(
 bool ImGuiOverlayDrawer::TryInitDeviceResources() {
   if (resources_ready_)
     return true;
+#if defined(REBLUE_WEBGPU)
+  // Not on WebGPU yet: the overlay indexes the bindless heaps by slot, and
+  // WebGPU binds fixed slots (gpu/webgpu_bindings.h).
+  static bool warned = false;
+  if (!warned) {
+    REXBD_WARN("ImGui overlay: not available on WebGPU yet");
+    warned = true;
+  }
+  return false;
+#endif
   plume::RenderDevice *device = Video::HostDevice();
   if (!device)
     return false;

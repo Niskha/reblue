@@ -25,7 +25,10 @@
 #include "gpu/host_resource_heap.h"
 #include "gpu/vertex_declaration.h"
 
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+#include "src/gpu/shaders/hlsl/bd_2d_blit_ps.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/bd_2d_blit_vs.hlsl.wgsl.h"
+#elif defined(REBLUE_D3D12)
 #include "src/gpu/shaders/hlsl/bd_2d_blit_ps.hlsl.dxil.h"
 #include "src/gpu/shaders/hlsl/bd_2d_blit_vs.hlsl.dxil.h"
 #else

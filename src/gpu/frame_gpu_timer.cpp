@@ -11,7 +11,8 @@
 #include <vector>
 
 #include <plume_render_interface.h>
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+#elif defined(REBLUE_D3D12)
 #include <plume_d3d12.h>
 #else
 #include <plume_vulkan.h>
@@ -54,7 +55,10 @@ void Disable() {
 bool SupportsTimestamps(plume::RenderDevice *device) {
   if (g_mvk || !device->getCapabilities().queryPools)
     return false;
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+  // plume's WebGPU backend has no query pools (queryPools is false).
+  return false;
+#elif defined(REBLUE_D3D12)
   return true;
 #else
   auto *vk = static_cast<plume::VulkanDevice *>(device);
@@ -82,7 +86,11 @@ bool SupportsTimestamps(plume::RenderDevice *device) {
 // Reads the pair as nanoseconds. D3D12's queryResults memcpy's the readback
 // buffer without checking the map, so probe the same buffer first.
 bool ReadElapsedNs(plume::RenderQueryPool *pool, f64 &elapsed_ns) {
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+  (void)pool;
+  (void)elapsed_ns;
+  return false;
+#elif defined(REBLUE_D3D12)
   auto *d3d_pool = static_cast<plume::D3D12QueryPool *>(pool);
   auto *readback = d3d_pool->readbackBuffer.get();
   if (!readback || !readback->map())

@@ -1,9 +1,10 @@
 // Lens-flare sun-visibility counter (128x128 quad). [earlydepthstencil] counts only
 // depth-passing fragments, so the atomic == visible sun pixels (0..16384).
 // D3D12: root UAV u0/space5. Vulkan: main-layout descriptor set 4 (device.h note).
-// WebGPU: group 1, its four bind groups leaving no room for a fifth set.
+// WebGPU: root descriptor 3, which plume's WebGPU backend binds in group 0
+// beside the constant buffers.
 #if defined(__WEBGPU__)
-[[vk::binding(0, 1)]]
+[[vk::binding(3, 0)]]
 #elif defined(__spirv__)
 [[vk::binding(0, 4)]]
 #endif

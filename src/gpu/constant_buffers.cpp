@@ -243,6 +243,8 @@ void ResetFrame(u32 slot) {
 
 void InvalidateSharedBinding() { upload_state().sharedBound = false; }
 
+const SharedConstants &CurrentSharedConstants() { return upload_state().shared; }
+
 namespace {
 
 // c50.xy is BD's NDC->UV half-scale (0.5 on hw). bd_blur_ps reconstructs its

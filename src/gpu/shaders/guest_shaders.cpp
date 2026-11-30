@@ -25,7 +25,10 @@
 #include "gpu/pipeline/pso_recorder.h"
 #include "gpu/shaders/shader_cache.h"
 
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+#include "src/gpu/shaders/hlsl/bd_pe_ps_brightpass_clamp.hlsl.wgsl.h"
+#include "src/gpu/shaders/hlsl/bd_pe_ps_ms_bright_clamp.hlsl.wgsl.h"
+#elif defined(REBLUE_D3D12)
 #define MINIZ_HEADER_FILE_ONLY
 #include "gpu/shaders/linked_shader_cache.h"
 #include "gpu/shaders/shader_linker.h"
@@ -68,7 +71,35 @@ const u8 *DecompressCache(std::once_flag &once, std::unique_ptr<u8[]> &out,
   return out.get();
 }
 
-#if defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+// The WGSL half of the generated cache (XenosRecomp with XENOS_RECOMP_NAGA):
+// ZSTD-compressed, one NUL-terminated module per shader and baked spec
+// constant variant. Decompressed once on first shader resolve.
+std::once_flag g_wgsl_cache_once;
+std::unique_ptr<u8[]> g_wgsl_cache;
+
+const u8 *WgslCache() {
+  return DecompressCache(g_wgsl_cache_once, g_wgsl_cache,
+                         g_compressedWgslCache, g_wgslCacheCompressedSize,
+                         g_wgslCacheDecompressedSize, "WGSL");
+}
+
+// The entries are sorted by hash, then by spec constants.
+const WgslCacheEntry *FindWgslCacheEntry(u64 hash, u32 specConstants) {
+  const WgslCacheEntry *first = g_wgslCacheEntries;
+  const WgslCacheEntry *end = first + g_wgslCacheEntryCount;
+  const auto *it = std::lower_bound(
+      first, end, std::pair{hash, specConstants},
+      [](const WgslCacheEntry &lhs, const std::pair<u64, u32> &rhs) {
+        if (lhs.hash != rhs.first)
+          return lhs.hash < rhs.first;
+        return lhs.specConstants < rhs.second;
+      });
+  return (it != end && it->hash == hash && it->specConstants == specConstants)
+             ? it
+             : nullptr;
+}
+#elif defined(REBLUE_D3D12)
 // The linked-in DXIL shader cache ships ZSTD-compressed. Decompress it once on
 // first shader resolve.
 std::once_flag g_dxil_cache_once;
@@ -208,7 +239,33 @@ plume::RenderShader *GetOrLinkShader(GuestShader *gs, u32 specConstants) {
                                                   kHostShaderFormat));
   }
 
-#if !defined(REBLUE_D3D12)
+#if defined(REBLUE_WEBGPU)
+  // WebGPU: naga can't convert WGSL override constants, so the cache holds one
+  // module per subset of the shader's spec constant bits, picked here by the
+  // masked value as the D3D12 path picks its linked DXIL.
+  const u8 *cache = WgslCache();
+  if (!cache)
+    return nullptr;
+  const u32 masked = specConstants & entry->specConstantsMask;
+  {
+    std::lock_guard lock(g_shader_link_mutex);
+    auto it = gs->linkedShaders.find(masked);
+    if (it != gs->linkedShaders.end())
+      return it->second.get();
+  }
+  const WgslCacheEntry *wgsl = FindWgslCacheEntry(entry->hash, masked);
+  if (!wgsl || u64{wgsl->offset} + wgsl->size >= g_wgslCacheDecompressedSize) {
+    REXBD_ERROR("GetOrLinkShader: no WGSL variant (hash=0x{:016X} mask=0x{:X})",
+                entry->hash, masked);
+    return nullptr;
+  }
+  // size + 1 keeps the module's NUL, as the host shader blobs do.
+  auto sh = device->createShader(cache + wgsl->offset, size_t{wgsl->size} + 1,
+                                 "main", plume::RenderShaderFormat::WGSL);
+  std::lock_guard lock(g_shader_link_mutex);
+  auto [it, inserted] = gs->linkedShaders.try_emplace(masked, std::move(sh));
+  return it->second.get();
+#elif !defined(REBLUE_D3D12)
   // Vulkan: one decoded SPIR-V module serves every spec constant value. The
   // XenosRecomp SPIR-V keeps g_SpecConstants as specialization constant id 0,
   // supplied per pipeline by the pipeline cache, and no link step exists.

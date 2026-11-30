@@ -21,6 +21,11 @@ set(reblue_backend_only
     gpu/vertex_declaration.cpp
     reblue_app.cpp)
 
+# WebGPU's fixed fetch-slot bindings in place of the bindless heaps.
+set(reblue_webgpu_only
+    gpu/webgpu_bindings.cpp
+    gpu/webgpu_bindings.h)
+
 # The runtime DXC shader linker has no Vulkan counterpart.
 set(reblue_d3d12_only
     gpu/shaders/dxc_link.cpp
@@ -39,11 +44,13 @@ set(reblue_installer_only
     installer/self_install.h)
 
 list(REMOVE_ITEM reblue_all
-     ${reblue_backend_only} ${reblue_d3d12_only} ${reblue_installer_only})
+     ${reblue_backend_only} ${reblue_d3d12_only} ${reblue_webgpu_only}
+     ${reblue_installer_only})
 
 reblue_sources(${reblue_all})
 reblue_backend_sources(${reblue_backend_only})
 reblue_d3d12_sources(${reblue_d3d12_only})
+reblue_webgpu_sources(${reblue_webgpu_only})
 if(REBLUE_BUILD_INSTALLER)
     reblue_sources(${reblue_installer_only})
 endif()
