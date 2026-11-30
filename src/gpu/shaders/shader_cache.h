@@ -40,3 +40,21 @@ extern const size_t g_dxilCacheDecompressedSize;
 extern const uint8_t g_compressedSpirvCache[];
 extern const size_t g_spirvCacheCompressedSize;
 extern const size_t g_spirvCacheDecompressedSize;
+
+// WebGPU builds only (XenosRecomp run with XENOS_RECOMP_NAGA): one WGSL module
+// per shader and baked specialization variant, sorted by hash then by
+// specConstants. Each module is NUL-terminated in the decompressed cache, at
+// offset, with size bytes before the NUL.
+struct WgslCacheEntry {
+  const uint64_t hash;
+  const uint32_t specConstants;
+  const uint32_t offset;
+  const uint32_t size;
+};
+
+extern const WgslCacheEntry g_wgslCacheEntries[];
+extern const size_t g_wgslCacheEntryCount;
+
+extern const uint8_t g_compressedWgslCache[];
+extern const size_t g_wgslCacheCompressedSize;
+extern const size_t g_wgslCacheDecompressedSize;

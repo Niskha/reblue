@@ -5,14 +5,93 @@
 
 #pragma once
 
+#ifdef __WEBGPU__
+// Alpha test is never enabled on posteff quads, so the one variant is baked in.
+#define WEBGPU_SPEC_CONSTANTS 0u
+#endif
+
 #include "thirdparty/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifndef __spirv__
+#if !defined(__spirv__) && !defined(__WEBGPU__)
 // Alpha test is never enabled on posteff quads.
 uint g_SpecConstants() { return 0u; }
 #endif
 
-#ifdef __spirv__
+#if defined(__WEBGPU__)
+
+// The recompiled shaders' WebGPU form: one fixed texture and sampler binding
+// per fetch slot (shader_common.h), and only the shared constants.
+#define ScreenTexture_Texture2DDescriptorIndex g_Texture2D_0
+#define ScreenTexture_Texture3DDescriptorIndex g_Texture3D_0
+#define ScreenTexture_TextureCubeDescriptorIndex g_TextureCube_0
+#define ScreenTexture_SamplerDescriptorIndex g_Sampler_0
+#define s1_Texture2DDescriptorIndex g_Texture2D_1
+#define s1_Texture3DDescriptorIndex g_Texture3D_1
+#define s1_TextureCubeDescriptorIndex g_TextureCube_1
+#define s1_SamplerDescriptorIndex g_Sampler_1
+#define s2_Texture2DDescriptorIndex g_Texture2D_2
+#define s2_Texture3DDescriptorIndex g_Texture3D_2
+#define s2_TextureCubeDescriptorIndex g_TextureCube_2
+#define s2_SamplerDescriptorIndex g_Sampler_2
+#define s3_Texture2DDescriptorIndex g_Texture2D_3
+#define s3_Texture3DDescriptorIndex g_Texture3D_3
+#define s3_TextureCubeDescriptorIndex g_TextureCube_3
+#define s3_SamplerDescriptorIndex g_Sampler_3
+#define s4_Texture2DDescriptorIndex g_Texture2D_4
+#define s4_Texture3DDescriptorIndex g_Texture3D_4
+#define s4_TextureCubeDescriptorIndex g_TextureCube_4
+#define s4_SamplerDescriptorIndex g_Sampler_4
+#define s5_Texture2DDescriptorIndex g_Texture2D_5
+#define s5_Texture3DDescriptorIndex g_Texture3D_5
+#define s5_TextureCubeDescriptorIndex g_TextureCube_5
+#define s5_SamplerDescriptorIndex g_Sampler_5
+#define s6_Texture2DDescriptorIndex g_Texture2D_6
+#define s6_Texture3DDescriptorIndex g_Texture3D_6
+#define s6_TextureCubeDescriptorIndex g_TextureCube_6
+#define s6_SamplerDescriptorIndex g_Sampler_6
+#define s7_Texture2DDescriptorIndex g_Texture2D_7
+#define s7_Texture3DDescriptorIndex g_Texture3D_7
+#define s7_TextureCubeDescriptorIndex g_TextureCube_7
+#define s7_SamplerDescriptorIndex g_Sampler_7
+#define s8_Texture2DDescriptorIndex g_Texture2D_8
+#define s8_Texture3DDescriptorIndex g_Texture3D_8
+#define s8_TextureCubeDescriptorIndex g_TextureCube_8
+#define s8_SamplerDescriptorIndex g_Sampler_8
+#define s9_Texture2DDescriptorIndex g_Texture2D_9
+#define s9_Texture3DDescriptorIndex g_Texture3D_9
+#define s9_TextureCubeDescriptorIndex g_TextureCube_9
+#define s9_SamplerDescriptorIndex g_Sampler_9
+#define s10_Texture2DDescriptorIndex g_Texture2D_10
+#define s10_Texture3DDescriptorIndex g_Texture3D_10
+#define s10_TextureCubeDescriptorIndex g_TextureCube_10
+#define s10_SamplerDescriptorIndex g_Sampler_10
+#define s11_Texture2DDescriptorIndex g_Texture2D_11
+#define s11_Texture3DDescriptorIndex g_Texture3D_11
+#define s11_TextureCubeDescriptorIndex g_TextureCube_11
+#define s11_SamplerDescriptorIndex g_Sampler_11
+#define s12_Texture2DDescriptorIndex g_Texture2D_12
+#define s12_Texture3DDescriptorIndex g_Texture3D_12
+#define s12_TextureCubeDescriptorIndex g_TextureCube_12
+#define s12_SamplerDescriptorIndex g_Sampler_12
+#define s13_Texture2DDescriptorIndex g_Texture2D_13
+#define s13_Texture3DDescriptorIndex g_Texture3D_13
+#define s13_TextureCubeDescriptorIndex g_TextureCube_13
+#define s13_SamplerDescriptorIndex g_Sampler_13
+#define s14_Texture2DDescriptorIndex g_Texture2D_14
+#define s14_Texture3DDescriptorIndex g_Texture3D_14
+#define s14_TextureCubeDescriptorIndex g_TextureCube_14
+#define s14_SamplerDescriptorIndex g_Sampler_14
+#define s15_Texture2DDescriptorIndex g_Texture2D_15
+#define s15_Texture3DDescriptorIndex g_Texture3D_15
+#define s15_TextureCubeDescriptorIndex g_TextureCube_15
+#define s15_SamplerDescriptorIndex g_Sampler_15
+
+cbuffer SharedConstants : register(b2, CONSTANT_BUFFER_SPACE)
+{
+	DEFINE_SHARED_CONSTANTS();
+};
+
+#elif defined(__spirv__)
 
 #define ScreenTexture_Texture2DDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 0)
 #define ScreenTexture_Texture3DDescriptorIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 64)
@@ -158,7 +237,23 @@ cbuffer SharedConstants : register(b2, space4)
 #define BD_PE_PS_FACE_TYPE uint
 #endif
 
-// XenosRecomp PS signature: full interpolator set, used or not.
+// XenosRecomp PS signature: full interpolator set, used or not. WebGPU builds
+// drop TEXCOORD8-15 as XenosRecomp does, to stay within WebGPU's 16
+// inter-stage variables.
+#ifdef __WEBGPU__
+#define BD_PE_PS_HIGH_TEXCOORDS
+#else
+#define BD_PE_PS_HIGH_TEXCOORDS \
+	in float4 iTexCoord8 : TEXCOORD8, \
+	in float4 iTexCoord9 : TEXCOORD9, \
+	in float4 iTexCoord10 : TEXCOORD10, \
+	in float4 iTexCoord11 : TEXCOORD11, \
+	in float4 iTexCoord12 : TEXCOORD12, \
+	in float4 iTexCoord13 : TEXCOORD13, \
+	in float4 iTexCoord14 : TEXCOORD14, \
+	in float4 iTexCoord15 : TEXCOORD15,
+#endif
+
 #define BD_PE_PS_PARAMS \
 	in float4 iPos : SV_Position, \
 	in float4 iTexCoord0 : TEXCOORD0, \
@@ -169,14 +264,7 @@ cbuffer SharedConstants : register(b2, space4)
 	in float4 iTexCoord5 : TEXCOORD5, \
 	in float4 iTexCoord6 : TEXCOORD6, \
 	in float4 iTexCoord7 : TEXCOORD7, \
-	in float4 iTexCoord8 : TEXCOORD8, \
-	in float4 iTexCoord9 : TEXCOORD9, \
-	in float4 iTexCoord10 : TEXCOORD10, \
-	in float4 iTexCoord11 : TEXCOORD11, \
-	in float4 iTexCoord12 : TEXCOORD12, \
-	in float4 iTexCoord13 : TEXCOORD13, \
-	in float4 iTexCoord14 : TEXCOORD14, \
-	in float4 iTexCoord15 : TEXCOORD15, \
+	BD_PE_PS_HIGH_TEXCOORDS \
 	in float4 iColor0 : COLOR0, \
 	in float4 iColor1 : COLOR1, \
 	in BD_PE_PS_FACE_TYPE iFace : SV_IsFrontFace, \

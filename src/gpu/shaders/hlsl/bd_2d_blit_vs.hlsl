@@ -2,9 +2,20 @@
 // hcgVertexShaderCreateByHlsl (0x82286630) from HLSL text the recompiler can't see.
 // Y-flipped (top-left origin).
 
+#ifdef __WEBGPU__
+#define WEBGPU_SPEC_CONSTANTS 0u
+#endif
+
 #include "thirdparty/XenosRecomp/XenosRecomp/shader_common.h"
 
-#ifdef __spirv__
+#if defined(__WEBGPU__)
+// naga's WGSL drops member offsets, so the gap before c21 is an explicit member.
+cbuffer SharedConstants : register(b2, CONSTANT_BUFFER_SPACE)
+{
+    float4 webgpuPadding0[21] : packoffset(c0);
+    float2 g_BlitHalfPixelOffset : packoffset(c21.x);
+};
+#elif defined(__spirv__)
 #define g_BlitHalfPixelOffset \
     vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 336)
 #else

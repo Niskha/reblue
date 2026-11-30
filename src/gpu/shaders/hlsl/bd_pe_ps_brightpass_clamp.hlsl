@@ -4,7 +4,16 @@
 
 #include "bd_pe_ps_common.hlsli"
 
-#ifdef __spirv__
+#if defined(__WEBGPU__)
+
+// naga's WGSL drops member offsets, so the gap before c27 is an explicit member.
+cbuffer PixelShaderConstants : register(b1, CONSTANT_BUFFER_SPACE)
+{
+	float4 webgpuPadding0[27] : packoffset(c0);
+	float4 g_vParam : packoffset(c27);
+};
+
+#elif defined(__spirv__)
 
 #define g_vParam vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + 432, 0x10)
 

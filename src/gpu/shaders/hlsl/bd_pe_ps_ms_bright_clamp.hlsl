@@ -4,7 +4,20 @@
 
 #include "bd_pe_ps_common.hlsli"
 
-#ifdef __spirv__
+#if defined(__WEBGPU__)
+
+// Members in register order: dxc's SPIR-V backend rejects packoffsets that go
+// backwards.
+cbuffer PixelShaderConstants : register(b1, CONSTANT_BUFFER_SPACE)
+{
+	float4 g_vSampleOffsets[13] : packoffset(c0);
+#define g_vSampleOffsets(INDEX) select((INDEX) < 224, g_vSampleOffsets[min(INDEX, 223)], 0.0)
+	float4 g_vSampleWeights[13] : packoffset(c13);
+#define g_vSampleWeights(INDEX) select((INDEX) < 211, g_vSampleWeights[min(INDEX, 210)], 0.0)
+	float4 g_vCount : packoffset(c26);
+};
+
+#elif defined(__spirv__)
 
 #define g_vCount vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + 416, 0x10)
 #define g_vSampleOffsets(INDEX) select((INDEX) < 224, vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + (0 + min(INDEX, 223)) * 16, 0x10), 0.0)

@@ -3,7 +3,8 @@
 # the intermediate HLSL. RECOMP_TARGET is either a target built here or, in a
 # cross build, the path of a native executable.
 function(reblue_shader_cache)
-    cmake_parse_arguments(ARG "" "RECOMP_TARGET;INPUT_DIR;INCLUDE_FILE;OUTPUT_CPP" "" ${ARGN})
+    # NAGA, if given, makes the recompiler emit the WGSL cache as well (WebGPU).
+    cmake_parse_arguments(ARG "" "RECOMP_TARGET;INPUT_DIR;INCLUDE_FILE;OUTPUT_CPP;NAGA" "" ${ARGN})
     foreach(arg RECOMP_TARGET INPUT_DIR INCLUDE_FILE OUTPUT_CPP)
         if(NOT ARG_${arg})
             message(FATAL_ERROR "reblue_shader_cache: missing ${arg}")
@@ -19,6 +20,9 @@ function(reblue_shader_cache)
     else()
         set(recomp_command "${ARG_RECOMP_TARGET}")
         set(recomp_depends "${ARG_RECOMP_TARGET}")
+    endif()
+    if(ARG_NAGA)
+        set(recomp_command ${CMAKE_COMMAND} -E env "XENOS_RECOMP_NAGA=${ARG_NAGA}" ${recomp_command})
     endif()
 
     file(GLOB_RECURSE shader_inputs CONFIGURE_DEPENDS
