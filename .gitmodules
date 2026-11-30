@@ -1,6 +1,7 @@
 [submodule "thirdparty/plume"]
 	path = thirdparty/plume
-	url = https://github.com/zolaware/plume.git
+	url = https://github.com/Niskha/plume.git
+	branch = reblue
 [submodule "thirdparty/XenosRecomp"]
 	path = thirdparty/XenosRecomp
 	url = https://github.com/zolaware/reblue-XenosRecomp.git
