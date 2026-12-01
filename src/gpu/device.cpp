@@ -42,6 +42,7 @@
 #include "core/guest_global.h"
 #include "core/memory_helpers.h"
 #include "core/settings.h"
+#include "gpu/backend.h"
 #include "gpu/bindless_allocator.h"
 #include "gpu/constant_buffers.h"
 #include "gpu/dred.h"
@@ -53,6 +54,7 @@
 #include "gpu/pipeline/pso_precache.h"
 #include "gpu/pipeline/pso_recorder.h"
 #include "gpu/pipeline/vulkan_pipeline_cache.h"
+#include "gpu/primitive_expansion.h"
 #include "core/cvar_table.h"
 #include "gpu/settings.h"
 #include "gpu/surface_registry.h"
@@ -896,6 +898,41 @@ const plume::RenderIndexBufferView *Video::QuadlistExpansionIBView() {
 }
 
 u32 Video::QuadlistMaxQuads() { return kQuadlistMaxQuads; }
+
+// Built once like the quad list's, for the same reason. D3D12 and Vulkan draw
+// fans themselves.
+const plume::RenderIndexBufferView *Video::FanExpansionIBView() {
+  if constexpr (!g_webgpu)
+    return nullptr;
+  static std::unique_ptr<plume::RenderBuffer> s_buffer;
+  static plume::RenderIndexBufferView s_view{};
+  static std::once_flag s_once;
+  std::call_once(s_once, []() {
+    auto *device = HostDevice();
+    if (!device)
+      return;
+    constexpr u32 kIndices = kFanMaxTriangles * 3;
+    constexpr u32 kBytes = kIndices * sizeof(u32);
+    auto desc = plume::RenderBufferDesc::IndexBuffer(
+        kBytes, GeometryHeapType(device, GeometryClass::Static));
+    s_buffer = CreateHostBuffer(device, desc, "fan-ib");
+    if (!s_buffer)
+      return;
+    auto *mapped = static_cast<u32 *>(s_buffer->map());
+    if (!mapped) {
+      REXBD_ERROR("FanExpansionIBView: map() null (resource null-backed?), "
+                  "fans will be drawn as triangle lists");
+      s_buffer.reset();
+      return;
+    }
+    FillFanIndices(std::span<std::uint32_t>(mapped, kIndices));
+    s_buffer->unmap();
+    s_view.buffer = s_buffer->at(0);
+    s_view.size = kBytes;
+    s_view.format = plume::RenderFormat::R32_UINT;
+  });
+  return s_buffer ? &s_view : nullptr;
+}
 
 std::unique_ptr<plume::RenderBuffer>
 CreateHostBuffer(plume::RenderDevice *device,

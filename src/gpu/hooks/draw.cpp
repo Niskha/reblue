@@ -37,6 +37,7 @@
 #include "gpu/format.h"
 #include "gpu/host_resource_heap.h"
 #include "gpu/output.h"
+#include "gpu/primitive_expansion.h"
 #include "gpu/shaders/shader_cache.h"
 
 namespace {
@@ -102,10 +103,22 @@ void DispatchDraw(u32 device_guest, u32 primitive_type, const char *name,
   std::unique_lock<std::mutex> lock(s.mutex);
   bd::gpu::Video::OpenCommandListLocked();
 
+  // A host without triangle fans (WebGPU) has a fan expansion index buffer: a
+  // fan drawn from vertices (the game draws its fans with DrawVerticesUP) is
+  // drawn through it as an indexed triangle list. An indexed fan still reaches
+  // plume as a fan, which it draws as a list and warns about once.
+  const plume::RenderIndexBufferView *fan_ib =
+      !args.indexed && static_cast<xe::PrimitiveType>(primitive_type) ==
+                           xe::PrimitiveType::kTriangleFan
+          ? bd::gpu::Video::FanExpansionIBView()
+          : nullptr;
+  const bool expand_fan = fan_ib != nullptr;
+
   // PSO key includes topology, so set it before any flush.
   bd::gpu::Video::SetDirtyValue<plume::RenderPrimitiveTopology>(
       s.dirtyStates.pipelineState, s.pipelineState.primitiveTopology,
-      MapPrimitiveType(primitive_type));
+      expand_fan ? plume::RenderPrimitiveTopology::TRIANGLE_LIST
+                 : MapPrimitiveType(primitive_type));
 
   rex::ScopeGuard prefiltered;
   if (bd::gpu::Video::PrefilterBlurSourceLocked(device_guest))
@@ -135,6 +148,20 @@ void DispatchDraw(u32 device_guest, u32 primitive_type, const char *name,
       cmd_list->drawIndexedInstanced(quads * 6, 1, 0, base, 0);
       // The expansion IB replaced the tracked guest IB on the command list, and
       // without re-dirtying the next indexed draw reads quad pattern indices.
+      s.dirtyStates.indices = true;
+    }
+  } else if (expand_fan) {
+    u32 triangles = bd::gpu::FanTriangles(args.vertexOrIndexCount);
+    if (triangles > bd::gpu::kFanMaxTriangles) {
+      REXBD_WARN_FIRST(4, "draw: a fan of {} vertices clamped to {} triangles",
+                       args.vertexOrIndexCount, bd::gpu::kFanMaxTriangles);
+      triangles = bd::gpu::kFanMaxTriangles;
+    }
+    if (triangles) {
+      cmd_list->setIndexBuffer(fan_ib);
+      cmd_list->drawIndexedInstanced(triangles * 3, 1, 0,
+                                     static_cast<i32>(args.startVertex), 0);
+      // As for quad lists: the next indexed draw must rebind the guest IB.
       s.dirtyStates.indices = true;
     }
   } else if (args.indexed) {

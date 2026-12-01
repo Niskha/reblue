@@ -144,6 +144,11 @@ public:
   static const plume::RenderIndexBufferView *QuadlistExpansionIBView();
   static u32 QuadlistMaxQuads();
 
+  // Persistent index buffer drawing a triangle fan as a triangle list
+  // (gpu/primitive_expansion.h), on hosts without fans (WebGPU). Lazily
+  // created; nullptr before the host device exists and on hosts with fans.
+  static const plume::RenderIndexBufferView *FanExpansionIBView();
+
   static bool BindDrawFramebufferLocked(bool color_clear_follows = false);
 
   static plume::RenderDevice *HostDevice();
