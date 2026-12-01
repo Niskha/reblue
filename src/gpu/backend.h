@@ -35,16 +35,19 @@ namespace bd::gpu {
 
 #if defined(REBLUE_WEBGPU)
 inline constexpr bool g_vulkan = false;
+inline constexpr bool g_webgpu = true;
 inline constexpr plume::RenderShaderFormat kHostShaderFormat =
     plume::RenderShaderFormat::WGSL;
 #define REBLUE_BLOB_SYMBOL(name) g_##name##_wgsl
 #elif defined(REBLUE_D3D12)
 inline constexpr bool g_vulkan = false;
+inline constexpr bool g_webgpu = false;
 inline constexpr plume::RenderShaderFormat kHostShaderFormat =
     plume::RenderShaderFormat::DXIL;
 #define REBLUE_BLOB_SYMBOL(name) g_##name##_dxil
 #else
 inline constexpr bool g_vulkan = true;
+inline constexpr bool g_webgpu = false;
 inline constexpr plume::RenderShaderFormat kHostShaderFormat =
     plume::RenderShaderFormat::SPIRV;
 #define REBLUE_BLOB_SYMBOL(name) g_##name##_spirv

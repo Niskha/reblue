@@ -73,15 +73,22 @@ bool BuildNullTextureDescriptors(VideoState &s) {
     desc.depth = 1;
     desc.mipLevels = 1;
     desc.arraySize = 1;
-    desc.format = plume::RenderFormat::R8_UNORM;
+    // An unbound fetch reads (0, 0, 0, 0). WebGPU has no view swizzles, and R8
+    // alone reads alpha 1 there (a full-screen pass sampling an unbound slot
+    // then covers the scene in opaque black), so it gets a zero-filled RGBA
+    // texture instead: WebGPU zero-initializes textures.
+    desc.format = g_webgpu ? plume::RenderFormat::R8G8B8A8_UNORM
+                           : plume::RenderFormat::R8_UNORM;
     desc.flags = plume::RenderTextureFlag::NONE;
 
     plume::RenderTextureViewDesc view_desc;
     view_desc.format = desc.format;
     view_desc.mipLevels = 1;
-    view_desc.componentMapping = plume::RenderComponentMapping(
-        plume::RenderSwizzle::ZERO, plume::RenderSwizzle::ZERO,
-        plume::RenderSwizzle::ZERO, plume::RenderSwizzle::ZERO);
+    if (!g_webgpu) {
+      view_desc.componentMapping = plume::RenderComponentMapping(
+          plume::RenderSwizzle::ZERO, plume::RenderSwizzle::ZERO,
+          plume::RenderSwizzle::ZERO, plume::RenderSwizzle::ZERO);
+    }
 
     switch (i) {
     case kNullTexture2DDescriptorIndex:

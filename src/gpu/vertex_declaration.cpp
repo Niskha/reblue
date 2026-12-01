@@ -24,6 +24,7 @@
 #include "gpu/host_resource_heap.h"
 #include "gpu/pipeline/pso_recorder.h"
 #include "gpu/shaders/shader_constants.h"
+#include "gpu/vertex_input_format.h"
 
 namespace bd::gpu {
 
@@ -46,6 +47,12 @@ constexpr Location kLocations[] = {
 #undef REBLUE_VERTEX_LOCATION_ROW
 
 constexpr u32 kNoLocation = ~u32{0};
+
+constexpr VertexInputBackend kVertexInputBackend =
+    g_webgpu   ? VertexInputBackend::kWebGPU
+    : g_mvk    ? VertexInputBackend::kMoltenVK
+    : g_vulkan ? VertexInputBackend::kVulkan
+               : VertexInputBackend::kD3D12;
 
 constexpr auto resolve_location = [](D3DDeclUsage usage, u32 usage_index) {
   for (const auto &loc : kLocations) {
@@ -131,27 +138,14 @@ GuestVertexDeclaration *CreateVertexDeclaration(GuestVertexElement *elements) {
     input.semanticName = ConvertDeclUsage(usage);
     input.semanticIndex = usage_index;
     input.location = resolve_location(usage, usage_index);
-    input.format = ConvertDeclType(type);
     input.slotIndex = stream;
     input.alignedByteOffset = e->offset;
 
-    // MoltenVK forces an integer-typed shader input only for the unsigned
-    // 8/16-bit classes (rdar://45922847). Signed 16-bit escapes that, so plain
-    // SINT survives against XenosRecomp's float4 input and Metal does the
-    // non-normalized int->float conversion itself. UByte4/UByte4Alt has no such
-    // dodge: check Graine25 if that class ever renders wrong.
-    if (g_mvk && usage != D3DDeclUsage::kBlendIndices) {
-      switch (type) {
-      case D3DDeclType::kShort2:
-        input.format = plume::RenderFormat::R16G16_SINT;
-        break;
-      case D3DDeclType::kShort4:
-        input.format = plume::RenderFormat::R16G16B16A16_SINT;
-        break;
-      default:
-        break;
-      }
-    }
+    const VertexInputFormat resolved =
+        ResolveVertexInputFormat(type, usage, kVertexInputBackend);
+    input.format = resolved.format;
+    if (resolved.sintTexcoord)
+      decl->sintTexcoords |= 1u << usage_index;
 
     switch (usage) {
     case D3DDeclUsage::kPosition:
@@ -162,26 +156,16 @@ GuestVertexDeclaration *CreateVertexDeclaration(GuestVertexElement *elements) {
       }
       break;
     // The tangent basis decodes identically for all three semantics, only the
-    // swap mask differs. The shader inputs are float4 and 32-bit attribute
-    // fetches are raw bit copies in either numeric class, but Vulkan validates
-    // the class against the shader input (VUID 08733), so bind FLOAT3/DEC3N as
-    // float there. D3D12 keeps UINT.
+    // swap mask differs (formats: gpu/vertex_input_format.cpp).
     case D3DDeclUsage::kNormal:
     case D3DDeclUsage::kTangent:
     case D3DDeclUsage::kBinormal: {
       u32 &swapped = usage == D3DDeclUsage::kNormal    ? decl->swappedNormals
                      : usage == D3DDeclUsage::kTangent ? decl->swappedTangents
                                                        : decl->swappedBinormals;
-      if (type == D3DDeclType::kFloat3) {
-        input.format = g_vulkan ? plume::RenderFormat::R32G32B32_FLOAT
-                                : plume::RenderFormat::R32G32B32_UINT;
-      } else if (type == D3DDeclType::kDec3NAlt ||
-                 type == D3DDeclType::kDec3NAlt2) {
-        // X360 packed 10/11/11 normal: one 32-bit lane, decoded by the
-        // kSpecConstantR11G11B10Normal branch in tfetchR11G11B10.
+      if (type == D3DDeclType::kDec3NAlt || type == D3DDeclType::kDec3NAlt2) {
+        // X360 packed 10/11/11 normal, decoded by tfetchR11G11B10.
         decl->hasR11G11B10Normal = true;
-        if (g_vulkan)
-          input.format = plume::RenderFormat::R32_FLOAT;
       } else if (needs_bswap_swap(type)) {
         swapped |= 1u << usage_index;
       }
@@ -195,24 +179,6 @@ GuestVertexDeclaration *CreateVertexDeclaration(GuestVertexElement *elements) {
     case D3DDeclUsage::kTexCoord:
       if (needs_bswap_swap(type)) {
         decl->swappedTexcoords |= 1u << usage_index;
-      }
-      // Metal and Vulkan SSCALED convert raw signed 16-bit to float in the
-      // fetch, so neither needs shader-side recovery. D3D12 keeps UINT plus
-      // shader-side sign extension.
-      if (type == D3DDeclType::kShort2) {
-        if (g_vulkan && !g_mvk) {
-          input.format = plume::RenderFormat::R16G16_SSCALED;
-        } else if (!g_mvk) {
-          input.format = plume::RenderFormat::R16G16_UINT;
-          decl->sintTexcoords |= 1u << usage_index;
-        }
-      } else if (type == D3DDeclType::kShort4) {
-        if (g_vulkan && !g_mvk) {
-          input.format = plume::RenderFormat::R16G16B16A16_SSCALED;
-        } else if (!g_mvk) {
-          input.format = plume::RenderFormat::R16G16B16A16_UINT;
-          decl->sintTexcoords |= 1u << usage_index;
-        }
       }
       break;
     default:
