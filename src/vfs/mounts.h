@@ -166,6 +166,7 @@ private:
 
   std::vector<std::filesystem::path> archives_;
   std::vector<Key> archive_keys_; // guest path of each archive
+  std::vector<u64> archive_sizes_; // bytes in each archive
   std::vector<Entry> entries_;    // by name, ascending
   std::vector<char> blob_;
 };

@@ -239,6 +239,15 @@ if(WIN32)
     endforeach()
 endif()
 
+# In a browser the game files come over HTTP (src/platform/web_files.cpp): a WASMFS backend, whose
+# interface lives in Emscripten's sources, reading with synchronous fetches on game threads.
+if(EMSCRIPTEN)
+    target_include_directories(reblue_common PRIVATE "${EMSCRIPTEN_ROOT_PATH}/system/lib/wasmfs")
+    foreach(target IN LISTS REBLUE_TARGETS)
+        target_link_options(${target} PRIVATE -sWASMFS=1 -sFETCH=1)
+    endforeach()
+endif()
+
 foreach(target IN LISTS REBLUE_WEBGPU_TARGETS)
     target_compile_definitions(${target} PRIVATE REBLUE_WEBGPU)
     # plume's WebGPU device is requested by the page before main() runs.

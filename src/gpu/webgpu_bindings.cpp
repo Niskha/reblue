@@ -11,6 +11,7 @@
 #include <array>
 #include <cassert>
 #include <cstring>
+#include <mutex>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -110,6 +111,25 @@ struct FetchSlotState {
   u32 lastFrameSlot = ~u32{0};
   u64 frame = 0;
 };
+
+struct TextureFormats {
+  std::mutex mutex;
+  std::unordered_map<const plume::RenderTexture *, plume::RenderFormat> formats;
+};
+
+TextureFormats &textureFormats() {
+  static TextureFormats &formats = *new TextureFormats;
+  return formats;
+}
+
+bool IsDepthTexture(const plume::RenderTexture *texture) {
+  if (!texture)
+    return false;
+  TextureFormats &formats = textureFormats();
+  std::lock_guard lock(formats.mutex);
+  const auto it = formats.formats.find(texture);
+  return it != formats.formats.end() && plume::RenderFormatIsDepth(it->second);
+}
 
 FetchSlotState &fetchSlots() {
   static FetchSlotState &state = *new FetchSlotState;
@@ -221,7 +241,14 @@ void Bind(VideoState &s, const SlotIndices &unchecked) {
       }
     }
     for (u32 i = 0; i < kFetchSlots; ++i) {
-      cached.samplers->setSampler(i, samplers->sampler(indices.samplers[i]));
+      // A depth texture binds as unfilterable, which WebGPU only lets a
+      // non-filtering sampler sample.
+      bool depth = false;
+      for (u32 d = 0; d < kTextureDimensions; ++d)
+        depth = depth || IsDepthTexture(textures->texture(indices.textures[d][i]).texture);
+      cached.samplers->setSampler(
+          i, depth && s.point_sampler ? s.point_sampler.get()
+                                      : samplers->sampler(indices.samplers[i]));
     }
     cached.lastUsedFrame = frame;
     RetireUnusedSets(state);
@@ -277,5 +304,14 @@ void BindCopySource(VideoState &s, u32 textureIndex, u32 samplerIndex) {
 }
 
 void ReleaseFetchSlotSets() { fetchSlots().sets.clear(); }
+
+void NoteTextureFormat(const plume::RenderTexture *texture,
+                       plume::RenderFormat format) {
+  if (!texture)
+    return;
+  TextureFormats &formats = textureFormats();
+  std::lock_guard lock(formats.mutex);
+  formats.formats[texture] = format;
+}
 
 } // namespace bd::gpu

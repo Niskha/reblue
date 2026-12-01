@@ -56,8 +56,17 @@ void VFS::Init(const std::filesystem::path &game_root,
     return;
   log_.Init(paths_.Game());
   prefetch_.Init(paths_.Game());
+#if defined(__EMSCRIPTEN__)
+  // A browser deployment serves its archive index with the game files
+  // (ShippedPackMount::LoadIndex): building one would read every archive over
+  // the network.
+  files_.Add("disc:packs", kPriorityShippedPack,
+             ShippedPackMount::Scan(paths_.Game(),
+                                    paths_.Game() / kPackIndexFile));
+#else
   files_.Add("disc:packs", kPriorityShippedPack,
              ShippedPackMount::Scan(paths_.Game(), PackIndexPath(cache_root)));
+#endif
 }
 
 void VFS::BuildPackIndex(const std::filesystem::path &game_root,

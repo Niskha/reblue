@@ -12,9 +12,21 @@
 
 #include "reblue_app.h"
 
+#if defined(__EMSCRIPTEN__)
+#include "platform/web_files.h"
+#endif
+
 namespace {
 
 rex::i32 ReblueMain(ReblueApp &app, const rex::CLIArgList &args) {
+#if defined(__EMSCRIPTEN__)
+  // In a browser the game files are served beside the page under game/ and
+  // mounted at /game (the page passes --game_data_root /game). Movies and
+  // streamed music play once, front to back: streamed, never kept.
+  if (!bd::platform::MountGameFiles("/game", "game", {"movie/", "snd_stream/"})) {
+    return 1;
+  }
+#endif
   if (app.Init(args) && !rex::app::IsShutdownRequested()) {
     if (app.HeadlessSetupRequested()) {
       app.RunHeadlessSetup();

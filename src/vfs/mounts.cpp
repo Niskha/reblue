@@ -118,6 +118,10 @@ constexpr char kIndexMagic[8] = {'B', 'D', 'P', 'K', 'I', 'D', 'X', '1'};
 // Bump on any change to what the index holds or how.
 constexpr u32 kIndexVersion = 1;
 
+// The stamp of an index made at packaging time for a browser deployment, which
+// serves it beside the archives it lists (see LoadIndex).
+[[maybe_unused]] constexpr u64 kDeploymentIndexStamp = 0;
+
 struct IndexHeader_t {
   char magic[8];
   u32 version;
@@ -419,6 +423,7 @@ u64 ShippedPackMount::ScanArchives(const std::filesystem::path &pack_root,
     AppendStamped(material, static_cast<u64>(archive.written));
     archives_.push_back(std::move(archive.path));
     archive_keys_.push_back(std::move(archive.key));
+    archive_sizes_.push_back(archive.size);
   }
   return rex::HashXXH3(std::span<const u8>(
       reinterpret_cast<const u8 *>(material.data()), material.size()));
@@ -508,8 +513,18 @@ bool ShippedPackMount::LoadIndex(const std::filesystem::path &path, u64 stamp) {
 
   IndexHeader_t header;
   std::memcpy(&header, file.data(), sizeof(header));
+#if defined(__EMSCRIPTEN__)
+  // In a browser the files' times are the page's, so no stamp computed here
+  // matches from one visit to the next. A deployment serves an index made for
+  // exactly the archives its manifest lists instead (stamp 0), whose every
+  // entry must then also lie inside its archive.
+  const bool deployment = header.stamp == kDeploymentIndexStamp;
+#else
+  const bool deployment = false;
+#endif
   if (std::memcmp(header.magic, kIndexMagic, sizeof(kIndexMagic)) != 0 ||
-      header.version != kIndexVersion || header.stamp != stamp)
+      header.version != kIndexVersion ||
+      (header.stamp != stamp && !deployment))
     return false;
 
   const size_t entry_bytes = size_t{header.entry_count} * sizeof(Entry);
@@ -529,6 +544,9 @@ bool ShippedPackMount::LoadIndex(const std::filesystem::path &path, u64 stamp) {
     const Entry &entry = entries[i];
     if (size_t{entry.name_off} + entry.name_len > blob.size() ||
         entry.archive >= archives_.size())
+      return false;
+    if (deployment &&
+        u64{entry.offset} + entry.zsize > archive_sizes_[entry.archive])
       return false;
 
     const std::string_view name(blob.data() + entry.name_off, entry.name_len);

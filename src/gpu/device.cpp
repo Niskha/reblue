@@ -56,6 +56,9 @@
 #include "core/cvar_table.h"
 #include "gpu/settings.h"
 #include "gpu/surface_registry.h"
+#if defined(REBLUE_WEBGPU)
+#include "gpu/webgpu_bindings.h"
+#endif
 #include "platform/platform.h"
 
 namespace plume {
@@ -942,6 +945,9 @@ CreateHostTexture(plume::RenderDevice *device,
     CheckDeviceRemoved(tag ? tag : "texture");
     return nullptr;
   }
+#if defined(REBLUE_WEBGPU)
+  NoteTextureFormat(texture.get(), desc.format);
+#endif
   return texture;
 }
 

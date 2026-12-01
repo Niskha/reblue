@@ -54,4 +54,11 @@ void BindCopySource(VideoState &s, u32 textureIndex, u32 samplerIndex);
 // Drops the cached fetch-slot sets, before the device goes.
 void ReleaseFetchSlotSets();
 
+// Records a texture's format as CreateHostTexture makes it: plume's textures
+// don't expose it, and a slot whose texture is depth must be sampled without
+// filtering on WebGPU (it binds as unfilterable), so BindFetchSlots gives such
+// a slot the point sampler. A later texture at the same address replaces it.
+void NoteTextureFormat(const plume::RenderTexture *texture,
+                       plume::RenderFormat format);
+
 } // namespace bd::gpu
