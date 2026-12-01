@@ -243,7 +243,11 @@ void SwapBlockRegionLocked(PhysicalBlock &a, u32 offset, u32 size,
   }
   bd::gpu::SwapCopy(static_cast<u8 *>(mapped) + offset, src8, size,
                     element_size);
-  a.buffer->unmap();
+  // Only the region written: on WebGPU an upload buffer's contents at map()
+  // are undefined and an unmap without a range writes all of it, which would
+  // send undefined bytes over the rest of the block.
+  const plume::RenderRange written(offset, u64{offset} + size);
+  a.buffer->unmap(0, &written);
 }
 
 // Creates the block host buffer on first use, VERTEX|INDEX so one resource

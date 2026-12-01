@@ -164,6 +164,10 @@ ConstantAllocation Allocate(UploadState &s, u32 size, u32 alignment) {
     }
   }
   up.chunkOffset = off + size;
+  // The chunk stays mapped: a backend whose mapped memory isn't the GPU's
+  // (WebGPU) then sends only the bytes marked at the next submission, not the
+  // whole 16 MiB chunk. A no-op elsewhere.
+  chunk.buffer->markWritten(plume::RenderRange(off, off + size));
   ConstantAllocation a;
   a.memory = chunk.mapped + off;
   a.ref = plume::RenderBufferReference(chunk.buffer.get(), off);
