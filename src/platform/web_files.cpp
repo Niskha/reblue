@@ -10,10 +10,12 @@
 // Emscripten's own fetch backend learns a file's size from the network, and the SDK stats every
 // file under the game folder when it mounts it, so that backend downloaded most of the disc before
 // the game read anything. Here sizes come from a manifest served beside the files (manifest.txt:
-// "<size> <path>" per line), and a read is one synchronous range request on the calling thread:
-// game threads are workers, where synchronous requests are allowed, so nothing waits on the page's
-// main thread and no proxy thread is needed. The manifest and every response are untrusted: paths
-// are validated, URLs percent-encoded, and a response must hold exactly the bytes asked for.
+// "<size> [sha256:<hex>] <path>" per line), and a read is one synchronous range request on the
+// calling thread (at <path>?v=<hex> when the manifest hashes the file, a URL the browser caches as
+// immutable): game threads are workers, where synchronous requests are allowed, so nothing waits on
+// the page's main thread and no proxy thread is needed. The manifest and every response are
+// untrusted: paths are validated, URLs percent-encoded, and a response must hold exactly the bytes
+// asked for.
 #include "platform/web_files.h"
 
 #include <algorithm>
@@ -58,7 +60,18 @@ namespace {
 constexpr size_t kMaxManifestBytes = 4u << 20;
 constexpr size_t kMaxPathBytes = 1024;
 constexpr size_t kMaxFiles = 65536;
+constexpr std::string_view kSha256Prefix = "sha256:";
+constexpr size_t kSha256HexDigits = 64;
 constexpr uint64_t kMaxFileBytes = uint64_t{1} << 40;
+
+bool IsLowerHex(std::string_view text) {
+  for (char c : text) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 bool ValidComponent(std::string_view component) {
   if (component.empty() || component == "." || component == "..") {
@@ -118,7 +131,7 @@ bool ParseManifest(std::string_view text, std::vector<ManifestEntry>& entries, s
     const std::string where = " on line " + std::to_string(line_number);
     const size_t space = line.find(' ');
     if (space == std::string_view::npos || space == 0) {
-      error = "expected \"<size> <path>\"" + where;
+      error = "expected \"<size> [sha256:<hex>] <path>\"" + where;
       return false;
     }
     uint64_t size = 0;
@@ -129,7 +142,19 @@ bool ParseManifest(std::string_view text, std::vector<ManifestEntry>& entries, s
       error = "invalid size" + where;
       return false;
     }
-    const std::string_view path = line.substr(space + 1);
+    std::string_view path = line.substr(space + 1);
+    std::string_view sha256;
+    if (path.substr(0, kSha256Prefix.size()) == kSha256Prefix) {
+      const size_t hash_end = path.find(' ');
+      if (hash_end != std::string_view::npos) {
+        sha256 = path.substr(kSha256Prefix.size(), hash_end - kSha256Prefix.size());
+      }
+      if (sha256.size() != kSha256HexDigits || !IsLowerHex(sha256)) {
+        error = "invalid sha256" + where;
+        return false;
+      }
+      path = path.substr(hash_end + 1);
+    }
     if (!IsValidManifestPath(path)) {
       error = "invalid path" + where;
       return false;
@@ -142,7 +167,7 @@ bool ParseManifest(std::string_view text, std::vector<ManifestEntry>& entries, s
       error = "too many files";
       return false;
     }
-    entries.push_back({std::string(path), size});
+    entries.push_back({std::string(path), size, std::string(sha256)});
   }
   return true;
 }
@@ -163,6 +188,16 @@ std::string EncodeUrlPath(std::string_view path) {
     }
   }
   return out;
+}
+
+std::string GameFileUrl(std::string_view base_url, std::string_view path, std::string_view sha256) {
+  std::string url(base_url);
+  url += EncodeUrlPath(path);
+  if (!sha256.empty()) {
+    url += "?v=";
+    url += sha256;
+  }
+  return url;
 }
 
 namespace {
@@ -625,9 +660,10 @@ class RangeDirectory : public wasmfs::MemoryDirectory {
 
 class RangeBackend : public wasmfs::Backend {
  public:
-  RangeBackend(std::string base_url, std::unordered_map<std::string, uint64_t> sizes,
+  // files: the manifest's entries by "/dir/name".
+  RangeBackend(std::string base_url, std::unordered_map<std::string, ManifestEntry> files,
                std::vector<std::string> stream_prefixes)
-      : base_url_(std::move(base_url)), sizes_(std::move(sizes)), stream_prefixes_(std::move(stream_prefixes)) {}
+      : base_url_(std::move(base_url)), files_(std::move(files)), stream_prefixes_(std::move(stream_prefixes)) {}
 
   std::shared_ptr<wasmfs::DataFile> createFile(mode_t) override { return nullptr; }
   std::shared_ptr<wasmfs::Directory> createDirectory(mode_t mode) override {
@@ -637,22 +673,22 @@ class RangeBackend : public wasmfs::Backend {
 
   // The file the manifest lists at path ("/dir/name"), or null: nothing else can be made here.
   std::shared_ptr<wasmfs::DataFile> CreateListedFile(const std::string& path, mode_t mode) {
-    const auto it = sizes_.find(path);
-    if (it == sizes_.end()) {
+    const auto it = files_.find(path);
+    if (it == files_.end()) {
       return nullptr;
     }
-    const std::string url = base_url_ + EncodeUrlPath(path);
+    const std::string url = GameFileUrl(base_url_, path, it->second.sha256);
     for (const std::string& prefix : stream_prefixes_) {
       if (path.compare(1, prefix.size(), prefix) == 0) {
-        return std::make_shared<StreamFile>(mode, this, url, it->second);
+        return std::make_shared<StreamFile>(mode, this, url, it->second.size);
       }
     }
-    return std::make_shared<RangeFile>(mode, this, url, it->second);
+    return std::make_shared<RangeFile>(mode, this, url, it->second.size);
   }
 
  private:
   std::string base_url_;
-  std::unordered_map<std::string, uint64_t> sizes_;
+  std::unordered_map<std::string, ManifestEntry> files_;
   std::vector<std::string> stream_prefixes_;  // "movie/": files read as streams
 };
 
@@ -699,14 +735,14 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
   // largest file, rather than sending whole files later.
   const auto largest = std::max_element(entries.begin(), entries.end(),
                                         [](const ManifestEntry& a, const ManifestEntry& b) { return a.size < b.size; });
-  if (largest->size > 0 && !ProbeRanges(base + EncodeUrlPath("/" + largest->path), largest->size)) {
+  if (largest->size > 0 && !ProbeRanges(GameFileUrl(base, "/" + largest->path, largest->sha256), largest->size)) {
     return false;
   }
-  std::unordered_map<std::string, uint64_t> sizes;
+  std::unordered_map<std::string, ManifestEntry> files;
   for (const ManifestEntry& entry : entries) {
-    sizes.emplace("/" + entry.path, entry.size);
+    files.emplace("/" + entry.path, entry);
   }
-  wasmfs::backend_t backend = wasmfs::wasmFS.addBackend(std::make_unique<RangeBackend>(base, std::move(sizes), std::move(stream_prefixes)));
+  wasmfs::backend_t backend = wasmfs::wasmFS.addBackend(std::make_unique<RangeBackend>(base, std::move(files), std::move(stream_prefixes)));
   // The C API names the same Backend through an opaque handle type.
   if (wasmfs_create_directory(const_cast<char*>(mount_point), 0755, reinterpret_cast<::backend_t>(backend)) != 0) {
     std::fprintf(stderr, "web files: cannot mount %s\n", mount_point);
