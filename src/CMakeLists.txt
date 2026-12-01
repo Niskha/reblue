@@ -24,7 +24,9 @@ set(reblue_backend_only
 # WebGPU's fixed fetch-slot bindings in place of the bindless heaps.
 set(reblue_webgpu_only
     gpu/webgpu_bindings.cpp
-    gpu/webgpu_bindings.h)
+    gpu/webgpu_bindings.h
+    gpu/webgpu_fetch_slots.cpp
+    gpu/webgpu_fetch_slots.h)
 
 # The runtime DXC shader linker has no Vulkan counterpart.
 set(reblue_d3d12_only

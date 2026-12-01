@@ -318,6 +318,13 @@ PickDepthStencilFormat([[maybe_unused]] plume::RenderDevice *device) {
        plume::RenderSampleCount::COUNT_1)) {
     return plume::RenderFormat::D24_UNORM_S8_UINT;
   }
+#elif defined(REBLUE_WEBGPU)
+  // depth32float-stencil8 is optional in WebGPU; depth24plus-stencil8 is core.
+  if (!(device->getSampleCountsSupported(
+            plume::RenderFormat::D32_FLOAT_S8_UINT) &
+        plume::RenderSampleCount::COUNT_1)) {
+    return plume::RenderFormat::D24_UNORM_S8_UINT;
+  }
 #endif
   return plume::RenderFormat::D32_FLOAT_S8_UINT;
 }
@@ -386,7 +393,9 @@ bool Video::CreateHostDevice(const rex::NativeWindow &window, u32 window_w,
     }
 #if defined(REBLUE_D3D12)
     DenyExpectedDebugMessages(s.device.get());
-#elif !defined(REBLUE_WEBGPU)
+#elif defined(REBLUE_WEBGPU)
+    RegisterBindingStages(*s.device);
+#else
     InitVulkanPipelineCache(s.device.get());
 #endif
     s.backend_info = DescribeBackend(s.device.get());

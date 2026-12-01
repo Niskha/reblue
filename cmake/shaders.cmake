@@ -10,10 +10,29 @@ if(NOT REBLUE_DXC)
 endif()
 message(STATUS "reblue: dxc at ${REBLUE_DXC}")
 
-# The WebGPU backend's host shaders go through SPIR-V to WGSL with naga.
+# The WebGPU backend's host shaders go through SPIR-V to WGSL with naga, and XenosRecomp's game
+# shaders too. The WGSL fix-ups (cmake/wgsl.cmake, XenosRecomp's convertToWgsl) and the padding
+# that works around naga dropping member offsets are written against naga 22 and dxc 1.8, so other
+# versions are refused unless REBLUE_ALLOW_OTHER_SHADER_TOOLS is set (the constant layout check
+# still runs then).
 if(REBLUE_WEBGPU)
+    option(REBLUE_ALLOW_OTHER_SHADER_TOOLS "Build with naga other than 22.x or dxc other than 1.8" OFF)
     find_program(REBLUE_NAGA naga REQUIRED)
-    message(STATUS "reblue: naga at ${REBLUE_NAGA}")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    execute_process(COMMAND "${REBLUE_NAGA}" --version OUTPUT_VARIABLE naga_version
+                    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    execute_process(COMMAND ${REBLUE_DXC} --version OUTPUT_VARIABLE dxc_version
+                    ERROR_VARIABLE dxc_version OUTPUT_STRIP_TRAILING_WHITESPACE)
+    message(STATUS "reblue: naga ${naga_version} at ${REBLUE_NAGA}; ${dxc_version}")
+    if(NOT naga_version MATCHES "^22\\." OR NOT dxc_version MATCHES "dxcompiler[^:]*: 1\\.8")
+        if(REBLUE_ALLOW_OTHER_SHADER_TOOLS)
+            message(WARNING "reblue: shader tools are not naga 22 and dxc 1.8")
+        else()
+            message(FATAL_ERROR "reblue: the WebGPU build needs naga 22.x (cargo install naga-cli@22) "
+                    "and dxc 1.8, found naga '${naga_version}' and '${dxc_version}'; "
+                    "-DREBLUE_ALLOW_OTHER_SHADER_TOOLS=ON overrides")
+        endif()
+    endif()
 endif()
 
 set(REBLUE_HLSL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/shaders/hlsl")
@@ -58,11 +77,11 @@ function(reblue_host_shader STEM PROFILE)
                         -Wno-ignored-attributes -spirv -fvk-use-dx-layout -D __WEBGPU__
                         -I "${CMAKE_CURRENT_SOURCE_DIR}"
                         -Fo "${spv}" "${REBLUE_HLSL_DIR}/${STEM}.hlsl" ${ARGN}
-                COMMAND ${CMAKE_COMMAND} -DNAGA=${REBLUE_NAGA} -DINPUT=${spv}
+                COMMAND ${CMAKE_COMMAND} -DNAGA=${REBLUE_NAGA} -DPYTHON=${Python3_EXECUTABLE} -DINPUT=${spv}
                         -DWGSL=${wgsl} -DOUTPUT=${out} -DVAR_NAME=g_${STEM}_wgsl
                         -P "${PROJECT_SOURCE_DIR}/cmake/wgsl.cmake"
                 DEPENDS "${REBLUE_HLSL_DIR}/${STEM}.hlsl" ${hlsl_includes} "${REBLUE_SHADER_COMMON_H}"
-                        "${PROJECT_SOURCE_DIR}/cmake/wgsl.cmake"
+                        "${PROJECT_SOURCE_DIR}/cmake/wgsl.cmake" "${PROJECT_SOURCE_DIR}/cmake/spirv_uniform_layouts.py"
                 COMMENT "Compiling ${STEM}.hlsl (${PROFILE}, wgsl)"
                 VERBATIM)
             foreach(target IN LISTS ${target_list})

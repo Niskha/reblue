@@ -54,6 +54,14 @@ void BindCopySource(VideoState &s, u32 textureIndex, u32 samplerIndex);
 // Drops the cached fetch-slot sets, before the device goes.
 void ReleaseFetchSlotSets();
 
+// Tells plume's WebGPU backend, once at device creation, every stage the fixed
+// bindings are read from: plume learns them from the shaders it is given, by
+// binding number, and each new (binding, stage) pair it meets rebuilds every
+// bind group layout and pipeline layout made so far. Declaring them all up
+// front (vertex for the constant buffers at 0-3, fragment for the fetch slots)
+// keeps a shader first seen in gameplay from doing that.
+void RegisterBindingStages(plume::RenderDevice &device);
+
 // Records a texture's format as CreateHostTexture makes it: plume's textures
 // don't expose it, and a slot whose texture is depth must be sampled without
 // filtering on WebGPU (it binds as unfilterable), so BindFetchSlots gives such

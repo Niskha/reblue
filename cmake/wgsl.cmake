@@ -6,7 +6,8 @@
 # - push constants become the uniform plume binds at group 3, binding 999;
 # - naga prints FLT_MAX as a decimal slightly above the f32 range, which Tint
 #   rejects, so it is written as the exact hex literal.
-# Without NAGA and INPUT, WGSL is a hand-written file, embedded as it is.
+# Without NAGA and INPUT, WGSL is a hand-written file, embedded as it is. With them, PYTHON runs
+# the constant layout check.
 foreach(arg WGSL OUTPUT VAR_NAME)
     if(NOT DEFINED ${arg})
         message(FATAL_ERROR "wgsl.cmake needs -D${arg}=...")
@@ -29,6 +30,25 @@ if(DEFINED NAGA)
     string(REPLACE "340282350000000000000000000000000000000f" "0x1.fffffep+127f"
            wgsl "${wgsl}")
     file(WRITE "${WGSL}" "${wgsl}")
+
+    # Back to SPIR-V, and the constant layout must be dxc's (spirv_uniform_layouts.py).
+    execute_process(
+        COMMAND "${NAGA}" "${WGSL}" "${WGSL}.check.spv"
+        RESULT_VARIABLE back_result
+        OUTPUT_VARIABLE back_output
+        ERROR_VARIABLE back_output)
+    if(NOT back_result EQUAL 0)
+        message(FATAL_ERROR "naga could not read back ${WGSL}:\n${back_output}")
+    endif()
+    execute_process(
+        COMMAND "${PYTHON}" "${CMAKE_CURRENT_LIST_DIR}/spirv_uniform_layouts.py" "${INPUT}" "${WGSL}.check.spv"
+        RESULT_VARIABLE layout_result
+        OUTPUT_VARIABLE layout_output
+        ERROR_VARIABLE layout_output)
+    file(REMOVE "${WGSL}.check.spv")
+    if(NOT layout_result EQUAL 0)
+        message(FATAL_ERROR "constant layout check failed:\n${layout_output}")
+    endif()
 endif()
 
 file(READ "${WGSL}" hex HEX)

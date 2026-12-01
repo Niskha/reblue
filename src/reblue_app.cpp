@@ -337,6 +337,13 @@ rex::Result<void> ReblueApp::OnConfigure(rex::SettingsRegistry &settings) {
   active_profile_ = rex::platform::SanitizeFolderName(requested);
 
   title("app.log_root", (bd::AppRootFolder() / "logs").string());
+#if defined(__EMSCRIPTEN__)
+  // A browser build's files live in memory and in the page's storage, where a
+  // log file would only grow: it logs to the console.
+  if (auto set = settings.SetText(rex::SettingLayer::kLock, "log.file", "false");
+      !set)
+    REXBD_WARN("log.file not locked: {}", set.error().message);
+#endif
 
   // Before an install exists the config lives in the app root, which is writable
   // user storage for a package. A completed install replaces this with the

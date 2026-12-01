@@ -244,7 +244,8 @@ endif()
 if(EMSCRIPTEN)
     target_include_directories(reblue_common PRIVATE "${EMSCRIPTEN_ROOT_PATH}/system/lib/wasmfs")
     foreach(target IN LISTS REBLUE_TARGETS)
-        target_link_options(${target} PRIVATE -sWASMFS=1 -sFETCH=1)
+        # ENV: the page sets REBLUE_GAME_URL, where the game files are served.
+        target_link_options(${target} PRIVATE -sWASMFS=1 -sFETCH=1 -sEXPORTED_RUNTIME_METHODS=ENV)
     endforeach()
 endif()
 

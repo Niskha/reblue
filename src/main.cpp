@@ -13,6 +13,11 @@
 #include "reblue_app.h"
 
 #if defined(__EMSCRIPTEN__)
+#include <emscripten/wasmfs.h>
+
+#include <cstdio>
+#include <cstdlib>
+
 #include "platform/web_files.h"
 #endif
 
@@ -20,12 +25,20 @@ namespace {
 
 rex::i32 ReblueMain(ReblueApp &app, const rex::CLIArgList &args) {
 #if defined(__EMSCRIPTEN__)
-  // In a browser the game files are served beside the page under game/ and
-  // mounted at /game (the page passes --game_data_root /game). Movies and
-  // streamed music play once, front to back: streamed, never kept.
-  if (!bd::platform::MountGameFiles("/game", "game", {"movie/", "snd_stream/"})) {
+  // In a browser the game files are served at REBLUE_GAME_URL (the page sets
+  // it; game/ beside the page by default) and mounted at /game (the page
+  // passes --game_data_root /game). Movies and streamed music play once, front
+  // to back: streamed, never kept.
+  const char *game_url = std::getenv("REBLUE_GAME_URL");
+  if (!bd::platform::MountGameFiles("/game", game_url && *game_url ? game_url : "game",
+                                    {"movie/", "snd_stream/"})) {
     return 1;
   }
+  // Profiles (saves and their settings) persist in the page's origin private
+  // file system; everything else under the install root (/) is in memory.
+  if (wasmfs_create_directory("/profiles", 0777, wasmfs_create_opfs_backend()) !=
+      0)
+    std::fprintf(stderr, "web: profiles are not persistent (no OPFS)\n");
 #endif
   if (app.Init(args) && !rex::app::IsShutdownRequested()) {
     if (app.HeadlessSetupRequested()) {

@@ -5,6 +5,7 @@
  * @license     BSD 3-Clause - see LICENSE
  */
 #include "vfs/mounts.h"
+#include "vfs/archive_list.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -121,6 +122,8 @@ constexpr u32 kIndexVersion = 1;
 // The stamp of an index made at packaging time for a browser deployment, which
 // serves it beside the archives it lists (see LoadIndex).
 [[maybe_unused]] constexpr u64 kDeploymentIndexStamp = 0;
+
+// A deployment index ends with the archives its entries name (vfs/archive_list.h).
 
 struct IndexHeader_t {
   char magic[8];
@@ -527,22 +530,43 @@ bool ShippedPackMount::LoadIndex(const std::filesystem::path &path, u64 stamp) {
       (header.stamp != stamp && !deployment))
     return false;
 
-  const size_t entry_bytes = size_t{header.entry_count} * sizeof(Entry);
-  if (file.size() != sizeof(header) + entry_bytes + header.blob_bytes)
+  // u64, and each part checked against the file first: on wasm32 a disc word
+  // times the entry size could wrap size_t.
+  const u64 entry_bytes = u64{header.entry_count} * sizeof(Entry);
+  if (entry_bytes > file.size() || header.blob_bytes > file.size())
+    return false;
+  const u64 body_bytes = sizeof(header) + entry_bytes + header.blob_bytes;
+  if (deployment ? file.size() <= body_bytes : file.size() != body_bytes)
+    return false;
+
+  // A deployment index's entries name archives by their place in the list it
+  // was made from, which must be exactly the archives found here (same paths
+  // and sizes): one added or dropped would shift every later entry onto the
+  // wrong archive.
+  std::vector<u32> remap;
+  if (deployment &&
+      !MatchArchiveList(std::span<const u8>(file).subspan(body_bytes), remap))
     return false;
 
   std::vector<Entry> entries(header.entry_count);
-  std::memcpy(entries.data(), file.data() + sizeof(header), entry_bytes);
+  std::memcpy(entries.data(), file.data() + sizeof(header),
+              static_cast<size_t>(entry_bytes));
   std::vector<char> blob(static_cast<size_t>(header.blob_bytes));
-  std::memcpy(blob.data(), file.data() + sizeof(header) + entry_bytes,
+  std::memcpy(blob.data(),
+              file.data() + sizeof(header) + static_cast<size_t>(entry_bytes),
               blob.size());
 
   // A lookup binary searches this on trust, so check what it trusts: every span
   // inside the blob, and names that ascend.
   std::string_view previous;
   for (size_t i = 0; i < entries.size(); ++i) {
-    const Entry &entry = entries[i];
-    if (size_t{entry.name_off} + entry.name_len > blob.size() ||
+    Entry &entry = entries[i];
+    if (deployment) {
+      if (entry.archive >= remap.size())
+        return false;
+      entry.archive = remap[entry.archive];
+    }
+    if (u64{entry.name_off} + entry.name_len > blob.size() ||
         entry.archive >= archives_.size())
       return false;
     if (deployment &&
@@ -558,6 +582,20 @@ bool ShippedPackMount::LoadIndex(const std::filesystem::path &path, u64 stamp) {
   entries_ = std::move(entries);
   blob_ = std::move(blob);
   return true;
+}
+
+bool ShippedPackMount::MatchArchiveList(std::span<const u8> list,
+                                        std::vector<u32> &remap) const {
+  std::vector<std::string> keys;
+  keys.reserve(archive_keys_.size());
+  for (const Key &key : archive_keys_)
+    keys.emplace_back(key.str());
+  return vfs::MatchArchiveList(
+      list, keys, archive_sizes_,
+      [](std::string_view path) {
+        return std::string(Key::FromRelative(path).str());
+      },
+      remap);
 }
 
 void ShippedPackMount::SaveIndex(const std::filesystem::path &path,

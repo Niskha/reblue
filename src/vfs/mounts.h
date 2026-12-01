@@ -15,6 +15,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <string>
 #include <unordered_map>
 
@@ -167,6 +168,12 @@ private:
   std::vector<std::filesystem::path> archives_;
   std::vector<Key> archive_keys_; // guest path of each archive
   std::vector<u64> archive_sizes_; // bytes in each archive
+
+  // Matches a deployment index's archive list against the archives scanned
+  // here (paths and sizes, each once): remap[i] is the scanned position of the
+  // list's archive i. False on any difference.
+  bool MatchArchiveList(std::span<const u8> list,
+                        std::vector<u32> &remap) const;
   std::vector<Entry> entries_;    // by name, ascending
   std::vector<char> blob_;
 };

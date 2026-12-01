@@ -16,7 +16,10 @@
 // are validated, URLs percent-encoded, and a response must hold exactly the bytes asked for.
 #include "platform/web_files.h"
 
+#include <algorithm>
+#include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <unordered_set>
 
@@ -33,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
@@ -161,6 +165,223 @@ std::string EncodeUrlPath(std::string_view path) {
   return out;
 }
 
+namespace {
+
+bool IsRetryableStatus(unsigned status) {
+  // 0: the request never completed (network error, timeout, aborted).
+  return status == 0 || status == 408 || status == 429 || (status >= 500 && status <= 599);
+}
+
+bool ParseUnsigned(std::string_view text, uint64_t& value) {
+  if (text.empty()) {
+    return false;
+  }
+  const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+  return ec == std::errc() && ptr == text.data() + text.size();
+}
+
+char Lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+}  // namespace
+
+std::string_view FindHeader(std::string_view headers, std::string_view name) {
+  size_t start = 0;
+  while (start < headers.size()) {
+    size_t end = headers.find('\n', start);
+    if (end == std::string_view::npos) {
+      end = headers.size();
+    }
+    std::string_view line = headers.substr(start, end - start);
+    start = end + 1;
+    if (!line.empty() && line.back() == '\r') {
+      line.remove_suffix(1);
+    }
+    const size_t colon = line.find(':');
+    if (colon != name.size()) {
+      continue;
+    }
+    bool same = true;
+    for (size_t i = 0; i < name.size() && same; ++i) {
+      same = Lower(line[i]) == Lower(name[i]);
+    }
+    if (!same) {
+      continue;
+    }
+    std::string_view value = line.substr(colon + 1);
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
+      value.remove_prefix(1);
+    }
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) {
+      value.remove_suffix(1);
+    }
+    return value;
+  }
+  return {};
+}
+
+bool ParseContentRange(std::string_view value, uint64_t& first, uint64_t& last, uint64_t& total) {
+  constexpr std::string_view kUnit = "bytes ";
+  if (value.substr(0, kUnit.size()) != kUnit) {
+    return false;
+  }
+  value.remove_prefix(kUnit.size());
+  const size_t dash = value.find('-');
+  const size_t slash = value.find('/');
+  if (dash == std::string_view::npos || slash == std::string_view::npos || dash > slash) {
+    return false;
+  }
+  if (!ParseUnsigned(value.substr(0, dash), first) || !ParseUnsigned(value.substr(dash + 1, slash - dash - 1), last) ||
+      last < first) {
+    return false;
+  }
+  const std::string_view size = value.substr(slash + 1);
+  if (size == "*") {
+    total = 0;
+    return true;
+  }
+  return ParseUnsigned(size, total) && last < total;
+}
+
+FetchCheck CheckRangeResponse(unsigned status, std::string_view content_range, uint64_t offset, uint64_t length,
+                              uint64_t received, uint64_t file_size) {
+  if (IsRetryableStatus(status)) {
+    return {FetchVerdict::kRetry, "network error or server busy"};
+  }
+  if (length == 0) {
+    return {FetchVerdict::kFail, "empty range"};
+  }
+  if (status == 206) {
+    uint64_t first = 0, last = 0, total = 0;
+    if (!ParseContentRange(content_range, first, last, total)) {
+      return {FetchVerdict::kFail, "206 without a valid Content-Range"};
+    }
+    if (first != offset || last != offset + length - 1) {
+      return {FetchVerdict::kFail, "Content-Range is not the range asked for"};
+    }
+    if (total != 0 && file_size != 0 && total != file_size) {
+      return {FetchVerdict::kFail, "Content-Range size differs from the manifest's"};
+    }
+    if (received != length) {
+      return {FetchVerdict::kFail, "body length differs from the range"};
+    }
+    return {FetchVerdict::kOk, ""};
+  }
+  if (status == 200) {
+    if (file_size == 0 || file_size > kWholeBodyLimitBytes) {
+      return {FetchVerdict::kFail, "server ignored the Range header"};
+    }
+    if (received != file_size || offset + length > received) {
+      return {FetchVerdict::kFail, "whole body differs from the manifest's size"};
+    }
+    return {FetchVerdict::kOk, ""};
+  }
+  return {FetchVerdict::kFail, "unexpected status"};
+}
+
+FetchCheck CheckWholeResponse(unsigned status, uint64_t received, uint64_t max_bytes) {
+  if (IsRetryableStatus(status)) {
+    return {FetchVerdict::kRetry, "network error or server busy"};
+  }
+  if (status != 200) {
+    return {FetchVerdict::kFail, "unexpected status"};
+  }
+  if (received > max_bytes) {
+    return {FetchVerdict::kFail, "body too large"};
+  }
+  return {FetchVerdict::kOk, ""};
+}
+
+uint32_t RetryDelayMs(unsigned attempt) {
+  if (attempt <= 1) {
+    return 250;
+  }
+  const unsigned shift = std::min(attempt - 1, 4u);
+  return std::min<uint32_t>(250u << shift, 4000u);
+}
+
+StreamWindow::StreamWindow(uint64_t size, size_t block_bytes, FetchRangeFn fetch, QueuePrefetchFn queue,
+                           std::atomic<uint64_t>* wait_us)
+    : size_(size), block_bytes_(block_bytes), fetch_(std::move(fetch)), queue_(std::move(queue)), wait_us_(wait_us) {}
+
+uint64_t StreamWindow::BlockCount() const { return (size_ + block_bytes_ - 1) / block_bytes_; }
+
+size_t StreamWindow::BlockLength(uint64_t index) const {
+  return static_cast<size_t>(std::min<uint64_t>(block_bytes_, size_ - index * block_bytes_));
+}
+
+bool StreamWindow::FetchBlock(uint64_t index, std::vector<uint8_t>& data) const {
+  data.resize(BlockLength(index));
+  return fetch_(index * block_bytes_, data.size(), data.data());
+}
+
+void StreamWindow::RunPrefetch(uint64_t index) {
+  std::vector<uint8_t> data;
+  const bool ok = FetchBlock(index, data);
+  {
+    std::lock_guard lock(mutex_);
+    // A seek since it was asked for drops it.
+    if (next_pending_ && next_.index == index) {
+      next_.data = std::move(data);
+      next_pending_ = false;
+      next_failed_ = !ok;
+    }
+  }
+  ready_.notify_all();
+}
+
+ssize_t StreamWindow::Read(uint8_t* buf, size_t len, uint64_t offset) {
+  if (offset >= size_ || len == 0) {
+    return 0;
+  }
+  len = static_cast<size_t>(std::min<uint64_t>(len, size_ - offset));
+  size_t done = 0;
+  while (done < len) {
+    const uint64_t position = offset + done;
+    const uint64_t index = position / block_bytes_;
+    std::unique_lock lock(mutex_);
+    if (current_.index != index) {
+      const auto waited_from = std::chrono::steady_clock::now();
+      if (next_.index == index) {
+        ready_.wait(lock, [&] { return !next_pending_; });
+      }
+      if (next_.index == index && !next_failed_) {
+        current_ = std::move(next_);
+        next_ = {};
+      } else {
+        // A seek, or the read-ahead failed: this block is fetched here.
+        next_ = {};
+        next_pending_ = false;
+        lock.unlock();
+        Block block{index, {}};
+        const bool ok = FetchBlock(index, block.data);
+        lock.lock();
+        if (!ok) {
+          return done > 0 ? static_cast<ssize_t>(done) : -EIO;
+        }
+        current_ = std::move(block);
+      }
+      if (wait_us_ != nullptr) {
+        wait_us_->fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                                      std::chrono::steady_clock::now() - waited_from)
+                                                      .count()));
+      }
+    }
+    const size_t within = static_cast<size_t>(position - index * block_bytes_);
+    const size_t count = std::min(len - done, current_.data.size() - within);
+    std::memcpy(buf + done, current_.data.data() + within, count);
+    done += count;
+    // Ask for the block after this one, unless it is coming or this is the last.
+    if (next_.index != index + 1 && index + 1 < BlockCount()) {
+      next_ = {index + 1, {}};
+      next_pending_ = true;
+      next_failed_ = false;
+      lock.unlock();
+      queue_(index + 1);
+    }
+  }
+  return static_cast<ssize_t>(len);
+}
+
 #if defined(__EMSCRIPTEN__)
 
 namespace {
@@ -188,46 +409,104 @@ class WaitTimer {
   double start_;
 };
 
-// GETs url on this thread: the whole of it into whole when length is 0, else bytes
-// [offset, offset + length) into out. A ranged response must be 206 with exactly length bytes; a
-// server that ignores Range (200) sends the whole file, and the range is taken from it.
-bool FetchSync(const std::string& url, uint64_t offset, size_t length, std::vector<uint8_t>& whole,
-               uint8_t* out) {
-  emscripten_fetch_attr_t attr;
-  emscripten_fetch_attr_init(&attr);
-  std::strcpy(attr.requestMethod, "GET");
-  attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY | EMSCRIPTEN_FETCH_SYNCHRONOUS;
-  std::string range;
-  const char* headers[] = {"Range", nullptr, nullptr};
-  if (length > 0) {
-    range = "bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1);
-    headers[1] = range.c_str();
-    attr.requestHeaders = headers;
+// A request that doesn't complete in this long counts as a network error (and is retried).
+constexpr uint32_t kRequestTimeoutMs = 30000;
+constexpr unsigned kMaxAttempts = 4;
+constexpr uint64_t kMaxManifestFetchBytes = 4u << 20;
+
+std::string ResponseHeaders(emscripten_fetch_t* fetch) {
+  std::string headers(emscripten_fetch_get_response_headers_length(fetch) + 1, '\0');
+  headers.resize(emscripten_fetch_get_response_headers(fetch, headers.data(), headers.size()));
+  return headers;
+}
+
+// One synchronous request on this thread: method, url, optional Range header. check decides about
+// the response, which take() then copies out.
+template <typename Check, typename Take>
+bool FetchWithRetries(const char* method, const std::string& url, const std::string& range, Check check, Take take) {
+  for (unsigned attempt = 1;; ++attempt) {
+    emscripten_fetch_attr_t attr;
+    emscripten_fetch_attr_init(&attr);
+    std::strcpy(attr.requestMethod, method);
+    attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY | EMSCRIPTEN_FETCH_SYNCHRONOUS;
+    attr.timeoutMSecs = kRequestTimeoutMs;
+    const char* headers[] = {"Range", range.c_str(), nullptr};
+    if (!range.empty()) {
+      attr.requestHeaders = headers;
+    }
+    emscripten_fetch_t* fetch = emscripten_fetch(&attr, url.c_str());
+    FetchCheck result{FetchVerdict::kRetry, "request could not be made"};
+    uint64_t got = 0;
+    unsigned status = 0;
+    if (fetch != nullptr) {
+      got = fetch->numBytes;
+      status = fetch->status;
+      result = check(fetch);
+      if (result.verdict == FetchVerdict::kOk) {
+        take(fetch);
+      }
+      g_requests.fetch_add(1, std::memory_order_relaxed);
+      g_bytes.fetch_add(got, std::memory_order_relaxed);
+      emscripten_fetch_close(fetch);
+    }
+    if (result.verdict == FetchVerdict::kOk) {
+      return true;
+    }
+    const bool again = result.verdict == FetchVerdict::kRetry && attempt < kMaxAttempts;
+    std::fprintf(stderr, "web files: %s %s (%s) failed: %s (status %u, %llu bytes)%s\n", method, url.c_str(),
+                 range.empty() ? "whole" : range.c_str(), result.reason, status, static_cast<unsigned long long>(got),
+                 again ? ", retrying" : "");
+    if (!again) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(RetryDelayMs(attempt)));
   }
-  emscripten_fetch_t* fetch = emscripten_fetch(&attr, url.c_str());
-  if (fetch == nullptr) {
-    return false;
-  }
-  bool ok = false;
-  const uint64_t got = fetch->numBytes;
-  if (length == 0 && fetch->status == 200) {
-    whole.assign(fetch->data, fetch->data + got);
-    ok = true;
-  } else if (length > 0 && fetch->status == 206 && got == length) {
-    std::memcpy(out, fetch->data, length);
-    ok = true;
-  } else if (length > 0 && fetch->status == 200 && got >= offset + length) {
-    std::memcpy(out, fetch->data + offset, length);
-    ok = true;
-  }
-  if (!ok) {
-    std::fprintf(stderr, "web files: GET %s (%s) failed: status %u, %llu bytes\n", url.c_str(),
-                 range.empty() ? "whole" : range.c_str(), fetch->status, static_cast<unsigned long long>(got));
-  }
-  g_requests.fetch_add(1, std::memory_order_relaxed);
-  g_bytes.fetch_add(got, std::memory_order_relaxed);
-  emscripten_fetch_close(fetch);
-  return ok;
+}
+
+// Bytes [offset, offset + length) of a file of file_size bytes into out (CheckRangeResponse).
+bool FetchRange(const std::string& url, uint64_t file_size, uint64_t offset, size_t length, uint8_t* out) {
+  const std::string range = "bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1);
+  return FetchWithRetries(
+      "GET", url, range,
+      [&](emscripten_fetch_t* fetch) {
+        return CheckRangeResponse(fetch->status, FindHeader(ResponseHeaders(fetch), "Content-Range"), offset, length,
+                                  fetch->numBytes, file_size);
+      },
+      [&](emscripten_fetch_t* fetch) {
+        // A 206 holds just the range; a 200 (a small file sent whole) holds the file.
+        const uint64_t start = fetch->status == 206 ? 0 : offset;
+        std::memcpy(out, fetch->data + start, length);
+      });
+}
+
+// The whole of url into whole (CheckWholeResponse).
+bool FetchWhole(const std::string& url, uint64_t max_bytes, std::vector<uint8_t>& whole) {
+  return FetchWithRetries(
+      "GET", url, "", [&](emscripten_fetch_t* fetch) { return CheckWholeResponse(fetch->status, fetch->numBytes, max_bytes); },
+      [&](emscripten_fetch_t* fetch) { whole.assign(fetch->data, fetch->data + fetch->numBytes); });
+}
+
+// Whether the server answers range requests for url, a file of size bytes, as a 206 for its first
+// byte with that size: asked with HEAD, so a server that ignores Range sends no body either.
+bool ProbeRanges(const std::string& url, uint64_t size) {
+  return FetchWithRetries(
+      "HEAD", url, "bytes=0-0",
+      [&](emscripten_fetch_t* fetch) -> FetchCheck {
+        if (IsRetryableStatus(fetch->status)) {
+          return {FetchVerdict::kRetry, "network error or server busy"};
+        }
+        uint64_t first = 0, last = 0, total = 0;
+        if (fetch->status != 206 ||
+            !ParseContentRange(FindHeader(ResponseHeaders(fetch), "Content-Range"), first, last, total) ||
+            first != 0 || last != 0) {
+          return {FetchVerdict::kFail, "the server does not answer range requests"};
+        }
+        if (total != size) {
+          return {FetchVerdict::kFail, "the server's size differs from the manifest's"};
+        }
+        return {FetchVerdict::kOk, ""};
+      },
+      [](emscripten_fetch_t*) {});
 }
 
 // A read-only file whose bytes are fetched on each read.
@@ -247,9 +526,8 @@ class RangeFile : public wasmfs::DataFile {
       return 0;
     }
     len = static_cast<size_t>(std::min<uint64_t>(len, size_ - static_cast<uint64_t>(offset)));
-    std::vector<uint8_t> unused;
     WaitTimer timer(g_file_wait_us);
-    return FetchSync(url_, static_cast<uint64_t>(offset), len, unused, buf) ? static_cast<ssize_t>(len) : -EIO;
+    return FetchRange(url_, size_, static_cast<uint64_t>(offset), len, buf) ? static_cast<ssize_t>(len) : -EIO;
   }
   ssize_t write(const uint8_t*, size_t, off_t) override { return -EROFS; }
   int setSize(off_t) override { return -EROFS; }
@@ -260,38 +538,7 @@ class RangeFile : public wasmfs::DataFile {
   uint64_t size_;
 };
 
-// A stream (a movie, streamed music): read front to back while it plays, and far too large to keep.
-// Reads are served from a window of two aligned blocks: the one being read, and the next, which a
-// background thread fetches while the current one is consumed. Nothing is kept past the window,
-// and a stream is never cached. A read elsewhere (a seek) fetches its block on the calling thread.
-struct StreamState {
-  struct Block {
-    uint64_t index = UINT64_MAX;
-    std::vector<uint8_t> data;
-  };
-
-  std::string url;
-  uint64_t size = 0;
-  std::mutex mutex;
-  std::condition_variable ready;
-  Block current;
-  Block next;            // next.index set while its fetch is in flight or done
-  bool next_pending = false;
-  bool next_failed = false;
-
-  uint64_t BlockCount() const { return (size + kStreamBlockBytes - 1) / kStreamBlockBytes; }
-  size_t BlockLength(uint64_t index) const {
-    return static_cast<size_t>(std::min<uint64_t>(kStreamBlockBytes, size - index * kStreamBlockBytes));
-  }
-};
-
-bool FetchBlock(StreamState& state, uint64_t index, std::vector<uint8_t>& data) {
-  data.resize(state.BlockLength(index));
-  std::vector<uint8_t> unused;
-  return FetchSync(state.url, index * kStreamBlockBytes, data.size(), unused, data.data());
-}
-
-// One thread fetches every stream's next block, in the order they are asked for.
+// One thread fetches every stream's next block, in the order they are asked for (StreamWindow).
 class Prefetcher {
  public:
   static Prefetcher& Get() {
@@ -299,10 +546,10 @@ class Prefetcher {
     return prefetcher;
   }
 
-  void Queue(std::shared_ptr<StreamState> state, uint64_t index) {
+  void Queue(std::shared_ptr<StreamWindow> window, uint64_t index) {
     {
       std::lock_guard lock(mutex_);
-      jobs_.emplace_back(std::move(state), index);
+      jobs_.emplace_back(std::move(window), index);
     }
     wake_.notify_one();
   }
@@ -314,100 +561,50 @@ class Prefetcher {
 
   void Run() {
     while (true) {
-      std::pair<std::shared_ptr<StreamState>, uint64_t> job;
+      std::pair<std::shared_ptr<StreamWindow>, uint64_t> job;
       {
         std::unique_lock lock(mutex_);
         wake_.wait(lock, [this] { return !jobs_.empty(); });
         job = std::move(jobs_.front());
         jobs_.pop_front();
       }
-      StreamState& state = *job.first;
-      std::vector<uint8_t> data;
-      const bool ok = FetchBlock(state, job.second, data);
-      {
-        std::lock_guard lock(state.mutex);
-        if (state.next_pending && state.next.index == job.second) {
-          state.next.data = std::move(data);
-          state.next_pending = false;
-          state.next_failed = !ok;
-        }
-      }
-      state.ready.notify_all();
+      job.first->RunPrefetch(job.second);
     }
   }
 
   std::mutex mutex_;
   std::condition_variable wake_;
-  std::deque<std::pair<std::shared_ptr<StreamState>, uint64_t>> jobs_;
+  std::deque<std::pair<std::shared_ptr<StreamWindow>, uint64_t>> jobs_;
 };
 
+// A stream (a movie, streamed music): read front to back while it plays, and far too large to keep.
+// Its reads go through a StreamWindow, whose next block the Prefetcher fetches; nothing is cached.
 class StreamFile : public wasmfs::DataFile {
  public:
-  StreamFile(mode_t mode, backend_t backend, std::string url, uint64_t size)
-      : DataFile(mode, backend), state_(std::make_shared<StreamState>()) {
-    state_->url = std::move(url);
-    state_->size = size;
+  StreamFile(mode_t mode, backend_t backend, std::string url, uint64_t size) : DataFile(mode, backend) {
+    window_ = std::make_shared<StreamWindow>(
+        size, kStreamBlockBytes,
+        [url = std::move(url), size](uint64_t offset, size_t length, uint8_t* out) {
+          return FetchRange(url, size, offset, length, out);
+        },
+        [this](uint64_t index) { Prefetcher::Get().Queue(window_, index); }, &g_stream_wait_us);
   }
 
  private:
   int open(oflags_t) override { return 0; }
   int close() override { return 0; }
   ssize_t read(uint8_t* buf, size_t len, off_t offset) override {
-    StreamState& state = *state_;
     if (offset < 0) {
       return -EINVAL;
     }
-    if (static_cast<uint64_t>(offset) >= state.size || len == 0) {
-      return 0;
-    }
-    len = static_cast<size_t>(std::min<uint64_t>(len, state.size - static_cast<uint64_t>(offset)));
-    size_t done = 0;
-    while (done < len) {
-      const uint64_t position = static_cast<uint64_t>(offset) + done;
-      const uint64_t index = position / kStreamBlockBytes;
-      std::unique_lock lock(state.mutex);
-      if (state.current.index != index) {
-        WaitTimer timer(g_stream_wait_us);
-        if (state.next.index == index) {
-          state.ready.wait(lock, [&] { return !state.next_pending; });
-        }
-        if (state.next.index == index && !state.next_failed) {
-          state.current = std::move(state.next);
-          state.next = {};
-        } else {
-          // A seek, or the read-ahead failed: fetch this block here.
-          state.next = {};
-          state.next_pending = false;
-          lock.unlock();
-          StreamState::Block block{index, {}};
-          const bool ok = FetchBlock(state, index, block.data);
-          lock.lock();
-          if (!ok) {
-            return done > 0 ? static_cast<ssize_t>(done) : -EIO;
-          }
-          state.current = std::move(block);
-        }
-      }
-      const size_t within = static_cast<size_t>(position - index * kStreamBlockBytes);
-      const size_t count = std::min(len - done, state.current.data.size() - within);
-      std::memcpy(buf + done, state.current.data.data() + within, count);
-      done += count;
-      // Ask for the block after this one, unless it is coming or this is the last.
-      if (state.next.index != index + 1 && index + 1 < state.BlockCount()) {
-        state.next = {index + 1, {}};
-        state.next_pending = true;
-        state.next_failed = false;
-        Prefetcher::Get().Queue(state_, index + 1);
-      }
-    }
-    return static_cast<ssize_t>(len);
+    return window_->Read(buf, len, static_cast<uint64_t>(offset));
   }
   ssize_t write(const uint8_t*, size_t, off_t) override { return -EROFS; }
   int setSize(off_t) override { return -EROFS; }
   int flush() override { return 0; }
-  off_t getSize() override { return static_cast<off_t>(state_->size); }
+  off_t getSize() override { return static_cast<off_t>(window_->size()); }
 
-  std::shared_ptr<StreamState> state_;
+  std::shared_ptr<StreamWindow> window_;
 };
 
 class RangeDirectory : public wasmfs::MemoryDirectory {
@@ -488,7 +685,7 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
   }
   const std::string base = base_url;
   std::vector<uint8_t> manifest_bytes;
-  if (!FetchSync(base + "/manifest.txt", 0, 0, manifest_bytes, nullptr)) {
+  if (!FetchWhole(base + "/manifest.txt", kMaxManifestFetchBytes, manifest_bytes)) {
     return false;
   }
   std::vector<ManifestEntry> entries;
@@ -496,6 +693,13 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
   const std::string_view text(reinterpret_cast<const char*>(manifest_bytes.data()), manifest_bytes.size());
   if (!ParseManifest(text, entries, error) || entries.empty()) {
     std::fprintf(stderr, "web files: manifest: %s\n", error.empty() ? "no files listed" : error.c_str());
+    return false;
+  }
+  // Range requests are all this reads with, so a server without them is refused here, on the
+  // largest file, rather than sending whole files later.
+  const auto largest = std::max_element(entries.begin(), entries.end(),
+                                        [](const ManifestEntry& a, const ManifestEntry& b) { return a.size < b.size; });
+  if (largest->size > 0 && !ProbeRanges(base + EncodeUrlPath("/" + largest->path), largest->size)) {
     return false;
   }
   std::unordered_map<std::string, uint64_t> sizes;
