@@ -23,26 +23,29 @@ namespace bd::platform {
 struct ManifestEntry {
   std::string path;
   uint64_t size = 0;
-  std::string sha256;  // the content's SHA-256 as 64 lower-case hex digits, or empty when not given
+  std::string root;  // its blocks' root (platform/block_hashes.h) as 64 lower-case hex digits, or empty
 };
 
 // A manifest path: relative, '/'-separated, non-empty components other than "." and "..",
 // printable ASCII without '\' or ':', at most 1024 bytes.
 bool IsValidManifestPath(std::string_view path);
 
-// One "<size> <path>" or "<size> sha256:<hex> <path>" per line, size in decimal bytes below 2^40 and
-// hex 64 lower-case digits (blank lines skipped, CRLF accepted). Paths hold no ':', so a hash is told
-// from a path. False with error set on the first invalid line, a path listed twice, more than 65536
+// One "<size> <path>" or "<size> sha256-64k:<root> <path>" per line, size in decimal bytes below 2^40
+// and root 64 lower-case hex digits (blank lines skipped, CRLF accepted). Paths hold no ':', so a
+// root is told from a path. False with error set on the first invalid line, a path listed twice, more than 65536
 // entries or more than 4 MiB of text.
 bool ParseManifest(std::string_view text, std::vector<ManifestEntry>& entries, std::string& error);
 
 // The path with every byte outside RFC 3986's unreserved set and '/' percent-encoded, for a URL.
 std::string EncodeUrlPath(std::string_view path);
 
-// The URL of a game file: base_url, the encoded path ("/dir/name"), and "?v=<sha256>" when the
-// manifest gave its hash. A versioned URL names content that never changes, so the browser can keep
+// The URL of a game file: base_url, the encoded path ("/dir/name"), and "?v=<root>" when the
+// manifest gave its root. A versioned URL names content that never changes, so the browser can keep
 // it without asking again, and a deployment that changes the file changes the URL.
-std::string GameFileUrl(std::string_view base_url, std::string_view path, std::string_view sha256);
+std::string GameFileUrl(std::string_view base_url, std::string_view path, std::string_view root);
+
+// The URL of a game file's block list (platform/block_hashes.h): "?blocks=<root>" in place of "?v=".
+std::string BlockListUrl(std::string_view base_url, std::string_view path, std::string_view root);
 
 // The value of a header in a block of "Name: value" lines (CRLF or LF), the name matched without
 // regard to case, or an empty view.

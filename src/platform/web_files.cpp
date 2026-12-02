@@ -10,12 +10,13 @@
 // Emscripten's own fetch backend learns a file's size from the network, and the SDK stats every
 // file under the game folder when it mounts it, so that backend downloaded most of the disc before
 // the game read anything. Here sizes come from a manifest served beside the files (manifest.txt:
-// "<size> [sha256:<hex>] <path>" per line), and a read is one synchronous range request on the
-// calling thread (at <path>?v=<hex> when the manifest hashes the file, a URL the browser caches as
-// immutable): game threads are workers, where synchronous requests are allowed, so nothing waits on
-// the page's main thread and no proxy thread is needed. The manifest and every response are
-// untrusted: paths are validated, URLs percent-encoded, and a response must hold exactly the bytes
-// asked for.
+// "<size> [sha256-64k:<root>] <path>" per line), and a read is one synchronous range request on the
+// calling thread: game threads are workers, where synchronous requests are allowed, so nothing
+// waits on the page's main thread and no proxy thread is needed. When the manifest gives a file's
+// root, the file is read at <path>?v=<root>, a URL the browser caches as immutable, and every read
+// is widened to whole 64 KiB blocks checked against the file's block list
+// (platform/block_hashes.h). The manifest and every response are untrusted: paths are validated,
+// URLs percent-encoded, and a response must hold exactly the bytes asked for.
 #include "platform/web_files.h"
 
 #include <algorithm>
@@ -47,6 +48,8 @@
 #include <thread>
 #include <unordered_map>
 
+#include "platform/block_hashes.h"
+
 // WASMFS's backend interface (system/lib/wasmfs), pinned with the Emscripten version.
 #include "backend.h"
 #include "memory_backend.h"
@@ -60,8 +63,8 @@ namespace {
 constexpr size_t kMaxManifestBytes = 4u << 20;
 constexpr size_t kMaxPathBytes = 1024;
 constexpr size_t kMaxFiles = 65536;
-constexpr std::string_view kSha256Prefix = "sha256:";
-constexpr size_t kSha256HexDigits = 64;
+constexpr std::string_view kRootPrefix = "sha256-64k:";
+constexpr size_t kRootHexDigits = 64;
 constexpr uint64_t kMaxFileBytes = uint64_t{1} << 40;
 
 bool IsLowerHex(std::string_view text) {
@@ -131,7 +134,7 @@ bool ParseManifest(std::string_view text, std::vector<ManifestEntry>& entries, s
     const std::string where = " on line " + std::to_string(line_number);
     const size_t space = line.find(' ');
     if (space == std::string_view::npos || space == 0) {
-      error = "expected \"<size> [sha256:<hex>] <path>\"" + where;
+      error = "expected \"<size> [sha256-64k:<root>] <path>\"" + where;
       return false;
     }
     uint64_t size = 0;
@@ -143,17 +146,17 @@ bool ParseManifest(std::string_view text, std::vector<ManifestEntry>& entries, s
       return false;
     }
     std::string_view path = line.substr(space + 1);
-    std::string_view sha256;
-    if (path.substr(0, kSha256Prefix.size()) == kSha256Prefix) {
-      const size_t hash_end = path.find(' ');
-      if (hash_end != std::string_view::npos) {
-        sha256 = path.substr(kSha256Prefix.size(), hash_end - kSha256Prefix.size());
+    std::string_view root;
+    if (path.substr(0, kRootPrefix.size()) == kRootPrefix) {
+      const size_t root_end = path.find(' ');
+      if (root_end != std::string_view::npos) {
+        root = path.substr(kRootPrefix.size(), root_end - kRootPrefix.size());
       }
-      if (sha256.size() != kSha256HexDigits || !IsLowerHex(sha256)) {
-        error = "invalid sha256" + where;
+      if (root.size() != kRootHexDigits || !IsLowerHex(root)) {
+        error = "invalid root" + where;
         return false;
       }
-      path = path.substr(hash_end + 1);
+      path = path.substr(root_end + 1);
     }
     if (!IsValidManifestPath(path)) {
       error = "invalid path" + where;
@@ -167,7 +170,7 @@ bool ParseManifest(std::string_view text, std::vector<ManifestEntry>& entries, s
       error = "too many files";
       return false;
     }
-    entries.push_back({std::string(path), size, std::string(sha256)});
+    entries.push_back({std::string(path), size, std::string(root)});
   }
   return true;
 }
@@ -190,13 +193,21 @@ std::string EncodeUrlPath(std::string_view path) {
   return out;
 }
 
-std::string GameFileUrl(std::string_view base_url, std::string_view path, std::string_view sha256) {
+std::string GameFileUrl(std::string_view base_url, std::string_view path, std::string_view root) {
   std::string url(base_url);
   url += EncodeUrlPath(path);
-  if (!sha256.empty()) {
+  if (!root.empty()) {
     url += "?v=";
-    url += sha256;
+    url += root;
   }
+  return url;
+}
+
+std::string BlockListUrl(std::string_view base_url, std::string_view path, std::string_view root) {
+  std::string url(base_url);
+  url += EncodeUrlPath(path);
+  url += "?blocks=";
+  url += root;
   return url;
 }
 
@@ -429,6 +440,7 @@ std::atomic<uint64_t> g_bytes{0};
 // Time game threads spent waiting for data in read(): for streams and for other files.
 std::atomic<uint64_t> g_stream_wait_us{0};
 std::atomic<uint64_t> g_file_wait_us{0};
+std::atomic<uint64_t> g_bad_blocks{0};
 
 // Read-ahead unit for streams: the opening movie plays at about 1.1 MiB/s, so a block lasts close to
 // a second, which covers a round trip with room to spare.
@@ -456,17 +468,29 @@ std::string ResponseHeaders(emscripten_fetch_t* fetch) {
 }
 
 // One synchronous request on this thread: method, url, optional Range header. check decides about
-// the response, which take() then copies out.
+// the response, which take() then copies out. reload asks the browser to go to the server rather than
+// its cache, and to replace what its cache holds (Chromium treats a request's "Cache-Control:
+// no-cache" so): for a block that failed its hash, which the cache may keep as immutable.
 template <typename Check, typename Take>
-bool FetchWithRetries(const char* method, const std::string& url, const std::string& range, Check check, Take take) {
+bool FetchWithRetries(const char* method, const std::string& url, const std::string& range, Check check, Take take,
+                      bool reload = false) {
   for (unsigned attempt = 1;; ++attempt) {
     emscripten_fetch_attr_t attr;
     emscripten_fetch_attr_init(&attr);
     std::strcpy(attr.requestMethod, method);
     attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY | EMSCRIPTEN_FETCH_SYNCHRONOUS;
     attr.timeoutMSecs = kRequestTimeoutMs;
-    const char* headers[] = {"Range", range.c_str(), nullptr};
+    const char* headers[5] = {};
+    size_t header = 0;
     if (!range.empty()) {
+      headers[header++] = "Range";
+      headers[header++] = range.c_str();
+    }
+    if (reload) {
+      headers[header++] = "Cache-Control";
+      headers[header++] = "no-cache";
+    }
+    if (header != 0) {
       attr.requestHeaders = headers;
     }
     emscripten_fetch_t* fetch = emscripten_fetch(&attr, url.c_str());
@@ -499,7 +523,8 @@ bool FetchWithRetries(const char* method, const std::string& url, const std::str
 }
 
 // Bytes [offset, offset + length) of a file of file_size bytes into out (CheckRangeResponse).
-bool FetchRange(const std::string& url, uint64_t file_size, uint64_t offset, size_t length, uint8_t* out) {
+bool FetchRange(const std::string& url, uint64_t file_size, uint64_t offset, size_t length, uint8_t* out,
+                bool reload = false) {
   const std::string range = "bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1);
   return FetchWithRetries(
       "GET", url, range,
@@ -511,14 +536,15 @@ bool FetchRange(const std::string& url, uint64_t file_size, uint64_t offset, siz
         // A 206 holds just the range; a 200 (a small file sent whole) holds the file.
         const uint64_t start = fetch->status == 206 ? 0 : offset;
         std::memcpy(out, fetch->data + start, length);
-      });
+      },
+      reload);
 }
 
-// The whole of url into whole (CheckWholeResponse).
-bool FetchWhole(const std::string& url, uint64_t max_bytes, std::vector<uint8_t>& whole) {
+// The whole of url into whole (CheckWholeResponse); reload as for FetchWithRetries.
+bool FetchWhole(const std::string& url, uint64_t max_bytes, std::vector<uint8_t>& whole, bool reload = false) {
   return FetchWithRetries(
       "GET", url, "", [&](emscripten_fetch_t* fetch) { return CheckWholeResponse(fetch->status, fetch->numBytes, max_bytes); },
-      [&](emscripten_fetch_t* fetch) { whole.assign(fetch->data, fetch->data + fetch->numBytes); });
+      [&](emscripten_fetch_t* fetch) { whole.assign(fetch->data, fetch->data + fetch->numBytes); }, reload);
 }
 
 // Whether the server answers range requests for url, a file of size bytes, as a 206 for its first
@@ -544,11 +570,112 @@ bool ProbeRanges(const std::string& url, uint64_t size) {
       [](emscripten_fetch_t*) {});
 }
 
+// Where a file's bytes come from: range requests, and when the manifest gives the file's root, whole
+// blocks checked against its block list (platform/block_hashes.h), which the first read fetches.
+// Thread-safe: a stream's reader and the prefetch thread share one.
+class GameFileSource {
+ public:
+  GameFileSource(std::string url, std::string list_url, uint64_t size, bool has_root, Digest root)
+      : url_(std::move(url)), list_url_(std::move(list_url)), size_(size), has_root_(has_root), root_(root) {}
+
+  // Bytes [offset, offset + length) into out, inside the file; false on failure.
+  bool Read(uint64_t offset, size_t length, uint8_t* out) {
+    const RangeFetchFn fetch = [this](uint64_t at, size_t count, uint8_t* into) {
+      return FetchRange(url_, size_, at, count, into);
+    };
+    if (!has_root_) {
+      return fetch(offset, length, out);
+    }
+    const BlockHashes* hashes = Hashes();
+    if (hashes == nullptr) {
+      return false;
+    }
+    uint64_t bad_block = UINT64_MAX;
+    if (hashes->Read(offset, length, out, fetch, &bad_block)) {
+      return true;
+    }
+    if (bad_block == UINT64_MAX) {
+      return false;  // the fetch failed, and said why
+    }
+    // The bad bytes may be the browser's cached copy, kept as immutable: asked for once more from the
+    // server, which also replaces the cached copy. Only a few times per file: a game may retry a failed
+    // read without end, and bad bytes from the server would be fetched again each time.
+    uint64_t bad_again = UINT64_MAX;
+    bool recovered = false;
+    const bool reloaded = reloads_.fetch_add(1, std::memory_order_relaxed) < kMaxReloadsPerFile;
+    if (reloaded) {
+      const RangeFetchFn reload = [this](uint64_t at, size_t count, uint8_t* into) {
+        return FetchRange(url_, size_, at, count, into, true);
+      };
+      recovered = hashes->Read(offset, length, out, reload, &bad_again);
+    }
+    g_bad_blocks.fetch_add(1, std::memory_order_relaxed);
+    const char* outcome = "not asked again";
+    if (reloaded) {
+      outcome = recovered ? "matches" : (bad_again == UINT64_MAX ? "fetch failed" : "doesn't match either");
+    }
+    Report("block " + std::to_string(bad_block) + " doesn't match its hash; from the server again: " + outcome);
+    return recovered;
+  }
+
+  const std::string& url() const { return url_; }
+  uint64_t size() const { return size_; }
+
+ private:
+  // The checked block list, fetched once; null (and fetched again next time) on failure. A list that
+  // doesn't match the root is asked for again from the server, as a bad block is.
+  const BlockHashes* Hashes() {
+    std::lock_guard lock(mutex_);
+    if (!loaded_) {
+      const uint64_t bytes = HashBlockCount(size_) * kDigestBytes;
+      std::vector<uint8_t> list;
+      if (!FetchWhole(list_url_, bytes, list)) {
+        return nullptr;
+      }
+      if (!hashes_.Assign(std::move(list), size_, root_)) {
+        std::vector<uint8_t> again;
+        const bool recovered = reloads_.fetch_add(1, std::memory_order_relaxed) < kMaxReloadsPerFile &&
+                               FetchWhole(list_url_, bytes, again, true) && hashes_.Assign(std::move(again), size_, root_);
+        Report(std::string("block list doesn't match the manifest's root; from the server again: ") +
+               (recovered ? "matches" : "no match"));
+        if (!recovered) {
+          return nullptr;
+        }
+      }
+      loaded_ = true;
+    }
+    return &hashes_;
+  }
+
+  // An integrity failure, on stderr. A game may retry a failed read without end: a few lines per
+  // file say enough.
+  void Report(const std::string& what) {
+    const unsigned reported = reports_.fetch_add(1, std::memory_order_relaxed);
+    if (reported < kMaxReportsPerFile) {
+      std::fprintf(stderr, "web files: %s: %s%s\n", url_.c_str(), what.c_str(),
+                   reported + 1 == kMaxReportsPerFile ? " (no more reports for this file)" : "");
+    }
+  }
+
+  const std::string url_;
+  const std::string list_url_;
+  const uint64_t size_;
+  const bool has_root_;
+  const Digest root_;
+  static constexpr unsigned kMaxReportsPerFile = 3;
+  static constexpr unsigned kMaxReloadsPerFile = 3;
+  std::atomic<unsigned> reports_{0};
+  std::atomic<unsigned> reloads_{0};
+  std::mutex mutex_;
+  bool loaded_ = false;  // hashes_ is set and no longer changes
+  BlockHashes hashes_;
+};
+
 // A read-only file whose bytes are fetched on each read.
 class RangeFile : public wasmfs::DataFile {
  public:
-  RangeFile(mode_t mode, backend_t backend, std::string url, uint64_t size)
-      : DataFile(mode, backend), url_(std::move(url)), size_(size) {}
+  RangeFile(mode_t mode, backend_t backend, std::shared_ptr<GameFileSource> source)
+      : DataFile(mode, backend), source_(std::move(source)), size_(source_->size()) {}
 
  private:
   int open(oflags_t) override { return 0; }
@@ -562,14 +689,14 @@ class RangeFile : public wasmfs::DataFile {
     }
     len = static_cast<size_t>(std::min<uint64_t>(len, size_ - static_cast<uint64_t>(offset)));
     WaitTimer timer(g_file_wait_us);
-    return FetchRange(url_, size_, static_cast<uint64_t>(offset), len, buf) ? static_cast<ssize_t>(len) : -EIO;
+    return source_->Read(static_cast<uint64_t>(offset), len, buf) ? static_cast<ssize_t>(len) : -EIO;
   }
   ssize_t write(const uint8_t*, size_t, off_t) override { return -EROFS; }
   int setSize(off_t) override { return -EROFS; }
   int flush() override { return 0; }
   off_t getSize() override { return static_cast<off_t>(size_); }
 
-  std::string url_;
+  std::shared_ptr<GameFileSource> source_;
   uint64_t size_;
 };
 
@@ -616,11 +743,12 @@ class Prefetcher {
 // Its reads go through a StreamWindow, whose next block the Prefetcher fetches; nothing is cached.
 class StreamFile : public wasmfs::DataFile {
  public:
-  StreamFile(mode_t mode, backend_t backend, std::string url, uint64_t size) : DataFile(mode, backend) {
+  StreamFile(mode_t mode, backend_t backend, std::shared_ptr<GameFileSource> source) : DataFile(mode, backend) {
+    const uint64_t size = source->size();
     window_ = std::make_shared<StreamWindow>(
         size, kStreamBlockBytes,
-        [url = std::move(url), size](uint64_t offset, size_t length, uint8_t* out) {
-          return FetchRange(url, size, offset, length, out);
+        [source = std::move(source)](uint64_t offset, size_t length, uint8_t* out) {
+          return source->Read(offset, length, out);
         },
         [this](uint64_t index) { Prefetcher::Get().Queue(window_, index); }, &g_stream_wait_us);
   }
@@ -677,13 +805,21 @@ class RangeBackend : public wasmfs::Backend {
     if (it == files_.end()) {
       return nullptr;
     }
-    const std::string url = GameFileUrl(base_url_, path, it->second.sha256);
+    const ManifestEntry& entry = it->second;
+    Digest root{};
+    const bool has_root = !entry.root.empty();
+    if (has_root && !ParseHexDigest(entry.root, root)) {
+      return nullptr;  // ParseManifest checked it already
+    }
+    auto source = std::make_shared<GameFileSource>(GameFileUrl(base_url_, path, entry.root),
+                                                   has_root ? BlockListUrl(base_url_, path, entry.root) : "",
+                                                   entry.size, has_root, root);
     for (const std::string& prefix : stream_prefixes_) {
       if (path.compare(1, prefix.size(), prefix) == 0) {
-        return std::make_shared<StreamFile>(mode, this, url, it->second.size);
+        return std::make_shared<StreamFile>(mode, this, std::move(source));
       }
     }
-    return std::make_shared<RangeFile>(mode, this, url, it->second.size);
+    return std::make_shared<RangeFile>(mode, this, std::move(source));
   }
 
  private:
@@ -735,7 +871,7 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
   // largest file, rather than sending whole files later.
   const auto largest = std::max_element(entries.begin(), entries.end(),
                                         [](const ManifestEntry& a, const ManifestEntry& b) { return a.size < b.size; });
-  if (largest->size > 0 && !ProbeRanges(GameFileUrl(base, "/" + largest->path, largest->sha256), largest->size)) {
+  if (largest->size > 0 && !ProbeRanges(GameFileUrl(base, "/" + largest->path, largest->root), largest->size)) {
     return false;
   }
   std::unordered_map<std::string, ManifestEntry> files;
@@ -766,10 +902,11 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
 }
 
 void ReportGameFileTraffic() {
-  std::printf("web files: %llu requests, %.1f MiB so far; reads waited %.2f s (streams %.2f s)\n",
+  std::printf("web files: %llu requests, %.1f MiB so far; reads waited %.2f s (streams %.2f s); %llu bad blocks\n",
               static_cast<unsigned long long>(g_requests.load(std::memory_order_relaxed)),
               g_bytes.load(std::memory_order_relaxed) / 1048576.0,
-              (g_file_wait_us.load() + g_stream_wait_us.load()) / 1e6, g_stream_wait_us.load() / 1e6);
+              (g_file_wait_us.load() + g_stream_wait_us.load()) / 1e6, g_stream_wait_us.load() / 1e6,
+              static_cast<unsigned long long>(g_bad_blocks.load(std::memory_order_relaxed)));
 }
 
 #endif
