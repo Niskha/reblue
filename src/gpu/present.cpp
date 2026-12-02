@@ -35,6 +35,7 @@
 #include "core/cvar_table.h"
 #include "gpu/settings.h"
 #include "platform/platform.h"
+#include "platform/web_page.h"
 
 namespace bd::gpu {
 
@@ -323,6 +324,7 @@ void Video::Present(GuestTexture *frontBuffer) {
   s.frame_present_committed = true;
   REX_PROFILE_FRAME();
   FrameMeter::Get().Present();
+  bd::platform::web::FirstFrameShown();  // the page's loading screen comes down
   if (rex::gpu::IGraphicsSystem *graphics = bd::platform::Graphics())
     graphics->ReportFrame();
   Video::SyncBackBufferSizeLocked();

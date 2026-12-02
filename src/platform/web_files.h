@@ -124,12 +124,14 @@ size_t StreamBlockBytes(std::string_view path);
 
 // How long streams' readers waited for data: in all, how many waits were long enough to show
 // (kStreamStallUs, a few frames: playback froze), and the longest. A stream's first block (opening
-// it) counts in the total only: a cutscene that starts late is not one that freezes.
+// it) counts in the total only: a cutscene that starts late is not one that freezes. waiting is how
+// many readers are waiting right now (the page's loading bar samples it).
 inline constexpr uint64_t kStreamStallUs = 50000;
 struct StreamWaitStats {
   std::atomic<uint64_t> wait_us{0};
   std::atomic<uint64_t> stalls{0};
   std::atomic<uint64_t> longest_us{0};
+  std::atomic<int> waiting{0};
 
   void Add(uint64_t waited_us, bool opening = false);
 };
@@ -190,6 +192,12 @@ class StreamWindow {
 // once. Files under stream_prefixes ("movie/") are streams: read ahead a block at a time in the
 // background (StreamBlockBytes), and never kept.
 bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<std::string> stream_prefixes);
+
+// For the page's loading bars (exported to it as Module._bd_web_files_waiting and
+// Module._bd_web_files_bytes): how many game reads are waiting for the network right now, and the
+// bytes of game data received so far.
+int GameReadsWaiting();
+double GameBytesReceived();
 
 // Prints the requests made, bytes received, time reads waited and streams' stalls so far. The
 // backend prints it every 30 s while the counts change, so a stall shows in the log and in reports.

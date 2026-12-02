@@ -27,17 +27,18 @@ namespace bd::platform::web {
 namespace {
 
 std::atomic<bool> g_fullscreen{false};
+std::atomic<bool> g_first_frame_told{false};
 
 #if defined(__EMSCRIPTEN__)
 
 // What the main thread is asked to do.
-enum class Call : intptr_t { kFullscreenOff, kFullscreenOn, kReport, kTelemetryOff, kTelemetryOn };
+enum class Call : intptr_t { kFullscreenOff, kFullscreenOn, kReport, kTelemetryOff, kTelemetryOn, kFirstFrame };
 
 // clang-format off
 EM_JS(void, bd_web_page_call_js, (int call), {
   var name = ['reblueSetFullscreen', 'reblueSetFullscreen', 'reblueReportProblem',
-              'reblueSetTelemetry', 'reblueSetTelemetry'][call];
-  var arg = [false, true, undefined, false, true][call];
+              'reblueSetTelemetry', 'reblueSetTelemetry', 'reblueGameShown'][call];
+  var arg = [false, true, undefined, false, true, undefined][call];
   var hook = Module[name];
   if (typeof hook !== 'function') {
     return;
@@ -96,6 +97,15 @@ void TelemetryChanged(bool on) {
   Ask(on ? Call::kTelemetryOn : Call::kTelemetryOff);
 #else
   (void)on;
+#endif
+}
+
+void FirstFrameShown() {
+  if (g_first_frame_told.load(std::memory_order_relaxed) || g_first_frame_told.exchange(true)) {
+    return;
+  }
+#if defined(__EMSCRIPTEN__)
+  Ask(Call::kFirstFrame);
 #endif
 }
 

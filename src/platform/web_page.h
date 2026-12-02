@@ -1,8 +1,9 @@
 /**
  * @file    platform/web_page.h
  * @brief   The browser page's controls, reached from the game's own menus: fullscreen, reporting a
- *          problem, and whether debug information is sent. Browser builds only; elsewhere
- *          Available() is false and the rest do nothing.
+ *          problem, and whether debug information is sent; and the game's first frame, which ends
+ *          the page's loading screen. Browser builds only; elsewhere Available() is false and the
+ *          rest do nothing.
  *
  * @license   BSD 3-Clause License
  *            See LICENSE file in the project root for full license text.
@@ -29,5 +30,8 @@ void ReportProblem();
 // Tells the page whether to send debug information (Module.reblueSetTelemetry), when the player
 // changes the setting in the game's menu.
 void TelemetryChanged(bool on);
+// Tells the page, the first time only, that the game has shown a frame (Module.reblueGameShown): its
+// loading screen comes down. Cheap enough to call on every frame.
+void FirstFrameShown();
 
 }  // namespace bd::platform::web

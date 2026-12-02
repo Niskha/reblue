@@ -376,6 +376,16 @@ ssize_t StreamWindow::Read(uint8_t* buf, size_t len, uint64_t offset) {
     if (current_.index != index) {
       const bool opening = current_.index == UINT64_MAX;
       const auto waited_from = std::chrono::steady_clock::now();
+      // Counted as waiting from here until the block is the current one (or the read fails).
+      struct Waiting {
+        std::atomic<int>* count;
+        explicit Waiting(std::atomic<int>* c) : count(c) {
+          if (count != nullptr) count->fetch_add(1, std::memory_order_relaxed);
+        }
+        ~Waiting() {
+          if (count != nullptr) count->fetch_sub(1, std::memory_order_relaxed);
+        }
+      } waiting(stats_ != nullptr ? &stats_->waiting : nullptr);
       if (next_.index == index) {
         ready_.wait(lock, [&] { return !next_pending_; });
       }
@@ -430,6 +440,7 @@ std::atomic<uint64_t> g_bytes{0};
 // Time game threads spent waiting for data in read(): for streams and for other files.
 StreamWaitStats g_stream_waits;
 std::atomic<uint64_t> g_file_wait_us{0};
+std::atomic<int> g_file_reads_waiting{0};  // ordinary (non-stream) reads in progress
 std::atomic<uint64_t> g_bad_blocks{0};
 
 class WaitTimer {
@@ -752,7 +763,12 @@ class RangeFile : public wasmfs::DataFile {
     }
     len = static_cast<size_t>(std::min<uint64_t>(len, size_ - static_cast<uint64_t>(offset)));
     WaitTimer timer(g_file_wait_us);
-    return source_->Read(static_cast<uint64_t>(offset), len, buf) ? static_cast<ssize_t>(len) : -EIO;
+    // In progress, for the page's loading bar: a read served from the cache lasts microseconds, so
+    // the page's sampling sees only reads that wait on the network.
+    g_file_reads_waiting.fetch_add(1, std::memory_order_relaxed);
+    const bool ok = source_->Read(static_cast<uint64_t>(offset), len, buf);
+    g_file_reads_waiting.fetch_sub(1, std::memory_order_relaxed);
+    return ok ? static_cast<ssize_t>(len) : -EIO;
   }
   ssize_t write(const uint8_t*, size_t, off_t) override { return -EROFS; }
   int setSize(off_t) override { return -EROFS; }
@@ -945,6 +961,12 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
   return true;
 }
 
+int GameReadsWaiting() {
+  return g_file_reads_waiting.load(std::memory_order_relaxed) + g_stream_waits.waiting.load(std::memory_order_relaxed);
+}
+
+double GameBytesReceived() { return static_cast<double>(g_bytes.load(std::memory_order_relaxed)); }
+
 void ReportGameFileTraffic() {
   std::printf(
       "web files: %llu requests, %.1f MiB so far; reads waited %.2f s (streams %.2f s); stream stalls %llu (longest "
@@ -959,3 +981,9 @@ void ReportGameFileTraffic() {
 #endif
 
 }  // namespace bd::platform
+
+#if defined(__EMSCRIPTEN__)
+// The page samples these for its loading bars (page.js): reads waiting now, game data received.
+extern "C" EMSCRIPTEN_KEEPALIVE int bd_web_files_waiting() { return bd::platform::GameReadsWaiting(); }
+extern "C" EMSCRIPTEN_KEEPALIVE double bd_web_files_bytes() { return bd::platform::GameBytesReceived(); }
+#endif
