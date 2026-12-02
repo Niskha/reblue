@@ -60,13 +60,6 @@ std::vector<uint8_t> MakeBlockList(const uint8_t* data, size_t size) {
   return list;
 }
 
-BlockRange AlignToBlocks(uint64_t offset, uint64_t length, uint64_t file_size) {
-  // offset + length <= file_size, so neither sum overflows.
-  const uint64_t end = offset + length;
-  const uint64_t aligned_end = end % kHashBlockBytes == 0 ? end : end - end % kHashBlockBytes + kHashBlockBytes;
-  return {offset - offset % kHashBlockBytes, std::min(aligned_end, file_size)};
-}
-
 bool BlockHashes::Assign(std::vector<uint8_t> list, uint64_t file_size, const Digest& root) {
   const uint64_t count = HashBlockCount(file_size);
   if (count > std::numeric_limits<size_t>::max() / kDigestBytes || list.size() != count * kDigestBytes ||
@@ -97,27 +90,6 @@ bool BlockHashes::Check(uint64_t start, const uint8_t* data, size_t length, uint
       return false;
     }
   }
-  return true;
-}
-
-bool BlockHashes::Read(uint64_t offset, size_t length, uint8_t* out, const RangeFetchFn& fetch,
-                       uint64_t* bad_block) const {
-  if (offset > file_size_ || length > file_size_ - offset) {
-    return false;
-  }
-  if (length == 0) {
-    return true;
-  }
-  const BlockRange range = AlignToBlocks(offset, length, file_size_);
-  if (range.start == offset && range.end == offset + length) {
-    // Already whole blocks: fetched straight into out.
-    return fetch(offset, length, out) && Check(offset, out, length, bad_block);
-  }
-  std::vector<uint8_t> blocks(static_cast<size_t>(range.end - range.start));
-  if (!fetch(range.start, blocks.size(), blocks.data()) || !Check(range.start, blocks.data(), blocks.size(), bad_block)) {
-    return false;
-  }
-  std::memcpy(out, blocks.data() + (offset - range.start), length);
   return true;
 }
 

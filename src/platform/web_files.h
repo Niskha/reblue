@@ -44,6 +44,10 @@ std::string EncodeUrlPath(std::string_view path);
 // it without asking again, and a deployment that changes the file changes the URL.
 std::string GameFileUrl(std::string_view base_url, std::string_view path, std::string_view root);
 
+// The URL of a run of count blocks from block first of a hashed file (platform/block_fetch.h): its
+// versioned URL (GameFileUrl with a root) and "&b=<first>&n=<count>".
+std::string BlockRunUrl(std::string_view versioned_url, uint64_t first, uint64_t count);
+
 // The URL of a game file's block list (platform/block_hashes.h): "?blocks=<root>" in place of "?v=".
 std::string BlockListUrl(std::string_view base_url, std::string_view path, std::string_view root);
 

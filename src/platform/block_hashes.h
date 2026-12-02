@@ -9,15 +9,15 @@
 // The browser build reads small ranges of large archives, so a hash of a whole file can't check a
 // read. Instead a file is hashed in kHashBlockBytes blocks (the last one shorter): its block list is
 // the blocks' SHA-256 digests one after another, and its root is the SHA-256 of that list. The
-// manifest gives the root; the list is fetched beside the file and checked against it; every read is
-// widened to whole blocks, each checked against the list before any byte is used. Kept free of
-// Emscripten so it can be tested natively (tests/reblue-web in the re:Blue Web repository).
+// manifest gives the root; the list is fetched beside the file and checked against it; every block
+// read (platform/block_fetch.h, whole hash blocks) is checked against the list before any byte is
+// used. Kept free of Emscripten so it can be tested natively (tests/reblue-web in the re:Blue Web
+// repository).
 #pragma once
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <string_view>
 #include <vector>
 
@@ -38,17 +38,6 @@ uint64_t HashBlockCount(uint64_t file_size);
 std::vector<uint8_t> MakeBlockList(const uint8_t* data, size_t size);
 Digest DigestOf(const uint8_t* data, size_t size);
 
-// [start, end) widened from [offset, offset + length) to whole blocks of a file of file_size bytes;
-// the range must lie inside the file.
-struct BlockRange {
-  uint64_t start = 0;
-  uint64_t end = 0;
-};
-BlockRange AlignToBlocks(uint64_t offset, uint64_t length, uint64_t file_size);
-
-// Fills out with bytes [offset, offset + length) of the file, false on failure.
-using RangeFetchFn = std::function<bool(uint64_t offset, size_t length, uint8_t* out)>;
-
 // A file's block list, once checked against its root.
 class BlockHashes {
  public:
@@ -62,11 +51,6 @@ class BlockHashes {
   // boundary and the range ending on one or at the end of the file. bad_block, if given, receives the
   // first block that doesn't match.
   bool Check(uint64_t start, const uint8_t* data, size_t length, uint64_t* bad_block = nullptr) const;
-
-  // Bytes [offset, offset + length) into out, fetched as whole blocks (one fetch) and checked. False
-  // if the range leaves the file, the fetch fails or a block doesn't match; out is then undefined.
-  bool Read(uint64_t offset, size_t length, uint8_t* out, const RangeFetchFn& fetch,
-            uint64_t* bad_block = nullptr) const;
 
  private:
   std::vector<uint8_t> list_;

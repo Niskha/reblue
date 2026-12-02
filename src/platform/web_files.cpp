@@ -48,6 +48,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "platform/block_fetch.h"
 #include "platform/block_hashes.h"
 
 // WASMFS's backend interface (system/lib/wasmfs), pinned with the Emscripten version.
@@ -200,6 +201,15 @@ std::string GameFileUrl(std::string_view base_url, std::string_view path, std::s
     url += "?v=";
     url += root;
   }
+  return url;
+}
+
+std::string BlockRunUrl(std::string_view versioned_url, uint64_t first, uint64_t count) {
+  std::string url(versioned_url);
+  url += "&b=";
+  url += std::to_string(first);
+  url += "&n=";
+  url += std::to_string(count);
   return url;
 }
 
@@ -547,6 +557,30 @@ bool FetchWhole(const std::string& url, uint64_t max_bytes, std::vector<uint8_t>
       [&](emscripten_fetch_t* fetch) { whole.assign(fetch->data, fetch->data + fetch->numBytes); }, reload);
 }
 
+// A run of a hashed file's blocks (platform/block_fetch.h) into out: one 200 of exactly length bytes
+// at its block URL. reload as for FetchWithRetries.
+bool FetchBlockRun(const std::string& versioned_url, const BlockRun& run, size_t length, uint8_t* out, bool reload) {
+  return FetchWithRetries(
+      "GET", BlockRunUrl(versioned_url, run.first, run.count), "",
+      [&](emscripten_fetch_t* fetch) -> FetchCheck {
+        const FetchCheck whole = CheckWholeResponse(fetch->status, fetch->numBytes, length);
+        if (whole.verdict == FetchVerdict::kOk && fetch->numBytes != length) {
+          return {FetchVerdict::kFail, "block run of the wrong length"};
+        }
+        return whole;
+      },
+      [&](emscripten_fetch_t* fetch) { std::memcpy(out, fetch->data, length); }, reload);
+}
+
+// Recently read blocks of hashed files, shared by all of them: small reads near each other (the
+// norm, median 2 KiB) are served from here rather than from a request each.
+constexpr uint64_t kBlockCacheBytes = 16u << 20;
+BlockCache& SharedBlockCache() {
+  static BlockCache& cache = *new BlockCache(kBlockCacheBytes);
+  return cache;
+}
+std::atomic<uint64_t> g_next_file_id{1};
+
 // Whether the server answers range requests for url, a file of size bytes, as a 206 for its first
 // byte with that size: asked with HEAD, so a server that ignores Range sends no body either.
 bool ProbeRanges(const std::string& url, uint64_t size) {
@@ -570,28 +604,31 @@ bool ProbeRanges(const std::string& url, uint64_t size) {
       [](emscripten_fetch_t*) {});
 }
 
-// Where a file's bytes come from: range requests, and when the manifest gives the file's root, whole
-// blocks checked against its block list (platform/block_hashes.h), which the first read fetches.
-// Thread-safe: a stream's reader and the prefetch thread share one.
+// Where a file's bytes come from: range requests; or, when the manifest gives the file's root, its
+// 1 MiB blocks at URLs of their own (platform/block_fetch.h), checked against its block list
+// (platform/block_hashes.h), which the first read fetches. Blocks are cached in memory, except a
+// stream's, which are read once. Thread-safe: a stream's reader and the prefetch thread share one.
 class GameFileSource {
  public:
-  GameFileSource(std::string url, std::string list_url, uint64_t size, bool has_root, Digest root)
-      : url_(std::move(url)), list_url_(std::move(list_url)), size_(size), has_root_(has_root), root_(root) {}
+  GameFileSource(std::string url, std::string list_url, uint64_t size, bool has_root, Digest root, bool stream)
+      : url_(std::move(url)), list_url_(std::move(list_url)), size_(size), has_root_(has_root), root_(root),
+        stream_(stream) {}
 
   // Bytes [offset, offset + length) into out, inside the file; false on failure.
   bool Read(uint64_t offset, size_t length, uint8_t* out) {
-    const RangeFetchFn fetch = [this](uint64_t at, size_t count, uint8_t* into) {
-      return FetchRange(url_, size_, at, count, into);
-    };
     if (!has_root_) {
-      return fetch(offset, length, out);
+      return FetchRange(url_, size_, offset, length, out);
     }
     const BlockHashes* hashes = Hashes();
     if (hashes == nullptr) {
       return false;
     }
+    BlockCache* cache = stream_ ? nullptr : &SharedBlockCache();
+    const BlockRunFetchFn fetch = [this](const BlockRun& run, size_t run_length, uint8_t* into) {
+      return FetchBlockRun(url_, run, run_length, into, false);
+    };
     uint64_t bad_block = UINT64_MAX;
-    if (hashes->Read(offset, length, out, fetch, &bad_block)) {
+    if (ReadThroughBlocks(id_, size_, *hashes, cache, offset, length, out, fetch, &bad_block)) {
       return true;
     }
     if (bad_block == UINT64_MAX) {
@@ -604,10 +641,10 @@ class GameFileSource {
     bool recovered = false;
     const bool reloaded = reloads_.fetch_add(1, std::memory_order_relaxed) < kMaxReloadsPerFile;
     if (reloaded) {
-      const RangeFetchFn reload = [this](uint64_t at, size_t count, uint8_t* into) {
-        return FetchRange(url_, size_, at, count, into, true);
+      const BlockRunFetchFn reload = [this](const BlockRun& run, size_t run_length, uint8_t* into) {
+        return FetchBlockRun(url_, run, run_length, into, true);
       };
-      recovered = hashes->Read(offset, length, out, reload, &bad_again);
+      recovered = ReadThroughBlocks(id_, size_, *hashes, cache, offset, length, out, reload, &bad_again);
     }
     g_bad_blocks.fetch_add(1, std::memory_order_relaxed);
     const char* outcome = "not asked again";
@@ -662,6 +699,8 @@ class GameFileSource {
   const uint64_t size_;
   const bool has_root_;
   const Digest root_;
+  const bool stream_;  // read once: its blocks aren't cached
+  const uint64_t id_ = g_next_file_id.fetch_add(1, std::memory_order_relaxed);
   static constexpr unsigned kMaxReportsPerFile = 3;
   static constexpr unsigned kMaxReloadsPerFile = 3;
   std::atomic<unsigned> reports_{0};
@@ -811,13 +850,15 @@ class RangeBackend : public wasmfs::Backend {
     if (has_root && !ParseHexDigest(entry.root, root)) {
       return nullptr;  // ParseManifest checked it already
     }
+    bool stream = false;
+    for (const std::string& prefix : stream_prefixes_) {
+      stream = stream || path.compare(1, prefix.size(), prefix) == 0;
+    }
     auto source = std::make_shared<GameFileSource>(GameFileUrl(base_url_, path, entry.root),
                                                    has_root ? BlockListUrl(base_url_, path, entry.root) : "",
-                                                   entry.size, has_root, root);
-    for (const std::string& prefix : stream_prefixes_) {
-      if (path.compare(1, prefix.size(), prefix) == 0) {
-        return std::make_shared<StreamFile>(mode, this, std::move(source));
-      }
+                                                   entry.size, has_root, root, stream);
+    if (stream) {
+      return std::make_shared<StreamFile>(mode, this, std::move(source));
     }
     return std::make_shared<RangeFile>(mode, this, std::move(source));
   }
@@ -867,11 +908,15 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
     std::fprintf(stderr, "web files: manifest: %s\n", error.empty() ? "no files listed" : error.c_str());
     return false;
   }
-  // Range requests are all this reads with, so a server without them is refused here, on the
-  // largest file, rather than sending whole files later.
-  const auto largest = std::max_element(entries.begin(), entries.end(),
-                                        [](const ManifestEntry& a, const ManifestEntry& b) { return a.size < b.size; });
-  if (largest->size > 0 && !ProbeRanges(GameFileUrl(base, "/" + largest->path, largest->root), largest->size)) {
+  // Files without a root are read with range requests, so a server without them is refused here, on
+  // the largest such file, rather than sending whole files later. Hashed files are read by block URLs.
+  const ManifestEntry* largest = nullptr;
+  for (const ManifestEntry& entry : entries) {
+    if (entry.root.empty() && (largest == nullptr || entry.size > largest->size)) {
+      largest = &entry;
+    }
+  }
+  if (largest != nullptr && largest->size > 0 && !ProbeRanges(GameFileUrl(base, "/" + largest->path, ""), largest->size)) {
     return false;
   }
   std::unordered_map<std::string, ManifestEntry> files;
