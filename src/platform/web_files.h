@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "platform/block_fetch.h"
@@ -111,6 +112,27 @@ class TaskThread {
 // exactly that run is asked for, and fetches as usual otherwise. The bytes are checked against the
 // list like any fetched run (ReadThroughBlocks), so fetching early trusts nothing more.
 BlockRunFetchFn ServeEarlyRun(BlockRun run, std::vector<uint8_t> bytes, BlockRunFetchFn fetch);
+
+// How often a file's bad blocks may be asked for again past the browser's cache (a bad copy it kept as
+// immutable, or a fault on the way). Each block (its hash block's index; the block list has kListKey)
+// may be asked again kPerKey times: once for a passing fault, once more for a bad copy the browser
+// kept. Past that a block is the server's fault, and asking without end (a game may retry a failed
+// read forever) would help nothing. At most kMaxKeys blocks of a file are tracked; past that, no more
+// are asked again. Thread-safe. (Budgeting per file instead let 3 bad blocks of a movie, among dozens,
+// use it up: the 4th froze the cutscene.)
+class ReloadBudget {
+ public:
+  static constexpr unsigned kPerKey = 2;
+  static constexpr size_t kMaxKeys = 1024;
+  static constexpr uint64_t kListKey = UINT64_MAX;
+
+  // Whether key may be asked for again now; counts the ask when it may.
+  bool Take(uint64_t key);
+
+ private:
+  std::mutex mutex_;
+  std::unordered_map<uint64_t, unsigned> taken_;
+};
 
 // Read-ahead unit of a stream at path (a manifest path, "movie/ev001.sfd"). Cutscene movies run at
 // up to about 2.2 MiB/s and their player buffers about 11 MiB before it starts: 4 MiB blocks are

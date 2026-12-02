@@ -29,7 +29,6 @@
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/em_js.h>
-#include <emscripten/fetch.h>
 #include <emscripten/proxying.h>
 #include <emscripten/threading.h>
 #include <emscripten/wasmfs.h>
@@ -316,6 +315,23 @@ BlockRunFetchFn ServeEarlyRun(BlockRun run, std::vector<uint8_t> bytes, BlockRun
   };
 }
 
+bool ReloadBudget::Take(uint64_t key) {
+  std::lock_guard lock(mutex_);
+  const auto it = taken_.find(key);
+  if (it == taken_.end()) {
+    if (taken_.size() >= kMaxKeys) {
+      return false;
+    }
+    taken_.emplace(key, 1);
+    return true;
+  }
+  if (it->second >= kPerKey) {
+    return false;
+  }
+  ++it->second;
+  return true;
+}
+
 size_t StreamBlockBytes(std::string_view path) {
   return path.starts_with("movie/") ? kMovieStreamBlockBytes : kStreamBlockBytes;
 }
@@ -511,39 +527,61 @@ class RetryingRequest {
 };
 constexpr uint64_t kMaxManifestFetchBytes = 4u << 20;
 
-// One synchronous GET on this thread. check decides about the response, which take() then copies out. reload asks the browser to go to the server rather than
-// its cache, and to replace what its cache holds (Chromium treats a request's "Cache-Control:
-// no-cache" so): for a block that failed its hash, which the cache may keep as immutable.
-template <typename Check, typename Take>
-bool FetchWithRetries(const std::string& url, Check check, Take take, bool reload = false) {
+// One synchronous GET by the worker's own XMLHttpRequest, with a timeout. Emscripten's fetch sets no
+// timeout on a synchronous request (its library: "if(!fetchAttrSynchronous)xhr.timeout=..."), so a
+// request that never answers held the game's thread for as long as the browser kept the connection
+// (checked with serve-local.py --faults stall=...,stall-seconds=35: reads waited the whole 35 s). The
+// XHR standard forbids a synchronous request's timeout on a page only; these run on workers. The body
+// goes straight into out when it fits capacity; *received is its length either way. Returns the
+// status: 0 for no answer (a network error, the timeout). reload: "Cache-Control: no-cache", which
+// makes the browser go to the server and replace what its cache holds (for a block that failed its
+// hash, which the cache may keep as immutable). Pointers are made unsigned: the heap passes 2 GiB.
+// clang-format off
+EM_JS(int, bd_web_get_js, (const char* url, int reload, int timeout_ms, uint8_t* out, double capacity, double* received), {
+  url >>>= 0;
+  out >>>= 0;
+  received >>>= 0;
+  var xhr = new XMLHttpRequest();
+  var body = null;
+  try {
+    xhr.open('GET', UTF8ToString(url), false);
+    xhr.responseType = 'arraybuffer';
+    xhr.timeout = timeout_ms;
+    if (reload) {
+      xhr.setRequestHeader('Cache-Control', 'no-cache');
+    }
+    xhr.send();
+    body = xhr.response ? new Uint8Array(xhr.response) : new Uint8Array(0);
+  } catch (e) {
+    HEAPF64[received >>> 3] = 0;
+    return 0;
+  }
+  HEAPF64[received >>> 3] = body.length;
+  if (body.length <= capacity) {
+    HEAPU8.set(body, out);
+  }
+  return xhr.status;
+});
+// clang-format on
+
+// GET url into out (capacity bytes), tried again while check says kRetry and the retry budget lasts.
+// check decides from the status and the body's length; *received gets the length of the body kept.
+template <typename Check>
+bool FetchWithRetries(const std::string& url, uint8_t* out, uint64_t capacity, uint64_t* received, Check check,
+                      bool reload = false) {
   const double first_try = emscripten_get_now();
   RetryingRequest retrying;
   for (unsigned attempt = 1;; ++attempt) {
-    emscripten_fetch_attr_t attr;
-    emscripten_fetch_attr_init(&attr);
-    std::strcpy(attr.requestMethod, "GET");
-    attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY | EMSCRIPTEN_FETCH_SYNCHRONOUS;
-    attr.timeoutMSecs = kRequestTimeoutMs;
-    const char* headers[] = {"Cache-Control", "no-cache", nullptr};
-    if (reload) {
-      attr.requestHeaders = headers;
-    }
-    emscripten_fetch_t* fetch = emscripten_fetch(&attr, url.c_str());
-    FetchCheck result{FetchVerdict::kRetry, "request could not be made"};
-    uint64_t got = 0;
-    unsigned status = 0;
-    if (fetch != nullptr) {
-      got = fetch->numBytes;
-      status = fetch->status;
-      result = check(fetch);
-      if (result.verdict == FetchVerdict::kOk) {
-        take(fetch);
-      }
-      g_requests.fetch_add(1, std::memory_order_relaxed);
-      g_bytes.fetch_add(got, std::memory_order_relaxed);
-      emscripten_fetch_close(fetch);
-    }
+    double got_bytes = 0;
+    const unsigned status = static_cast<unsigned>(
+        bd_web_get_js(url.c_str(), reload ? 1 : 0, static_cast<int>(kRequestTimeoutMs), out,
+                      static_cast<double>(capacity), &got_bytes));
+    const uint64_t got = static_cast<uint64_t>(got_bytes);
+    g_requests.fetch_add(1, std::memory_order_relaxed);
+    g_bytes.fetch_add(got, std::memory_order_relaxed);
+    const FetchCheck result = check(status, got);
     if (result.verdict == FetchVerdict::kOk) {
+      *received = got;
       return true;
     }
     const auto elapsed_ms = static_cast<uint64_t>(emscripten_get_now() - first_try);
@@ -558,26 +596,31 @@ bool FetchWithRetries(const std::string& url, Check check, Take take, bool reloa
   }
 }
 
-// The whole of url into whole (CheckWholeResponse); reload as for FetchWithRetries.
+// The whole of url into whole (CheckWholeResponse); reload as for bd_web_get_js.
 bool FetchWhole(const std::string& url, uint64_t max_bytes, std::vector<uint8_t>& whole, bool reload = false) {
-  return FetchWithRetries(
-      url, [&](emscripten_fetch_t* fetch) { return CheckWholeResponse(fetch->status, fetch->numBytes, max_bytes); },
-      [&](emscripten_fetch_t* fetch) { whole.assign(fetch->data, fetch->data + fetch->numBytes); }, reload);
+  whole.resize(static_cast<size_t>(max_bytes));
+  uint64_t received = 0;
+  const bool ok = FetchWithRetries(
+      url, whole.data(), max_bytes, &received,
+      [&](unsigned status, uint64_t got) { return CheckWholeResponse(status, got, max_bytes); }, reload);
+  whole.resize(ok ? static_cast<size_t>(received) : 0);
+  return ok;
 }
 
 // A run of a hashed file's blocks (platform/block_fetch.h) into out: one 200 of exactly length bytes
-// at its block URL. reload as for FetchWithRetries.
+// at its block URL. reload as for bd_web_get_js.
 bool FetchBlockRun(const std::string& versioned_url, const BlockRun& run, size_t length, uint8_t* out, bool reload) {
+  uint64_t received = 0;
   return FetchWithRetries(
-      BlockRunUrl(versioned_url, run.first, run.count),
-      [&](emscripten_fetch_t* fetch) -> FetchCheck {
-        const FetchCheck whole = CheckWholeResponse(fetch->status, fetch->numBytes, length);
-        if (whole.verdict == FetchVerdict::kOk && fetch->numBytes != length) {
+      BlockRunUrl(versioned_url, run.first, run.count), out, length, &received,
+      [&](unsigned status, uint64_t got) -> FetchCheck {
+        const FetchCheck whole = CheckWholeResponse(status, got, length);
+        if (whole.verdict == FetchVerdict::kOk && got != length) {
           return {FetchVerdict::kFail, "block run of the wrong length"};
         }
         return whole;
       },
-      [&](emscripten_fetch_t* fetch) { std::memcpy(out, fetch->data, length); }, reload);
+      reload);
 }
 
 // Block lists are fetched on this thread while the first read of their file fetches its first run
@@ -632,11 +675,11 @@ class GameFileSource {
       return false;  // the fetch failed, and said why
     }
     // The bad bytes may be the browser's cached copy, kept as immutable: asked for once more from the
-    // server, which also replaces the cached copy. Only a few times per file: a game may retry a failed
-    // read without end, and bad bytes from the server would be fetched again each time.
+    // server, which also replaces the cached copy. A few times per block (ReloadBudget): a game may
+    // retry a failed read without end, and bad bytes from the server would be fetched again each time.
     uint64_t bad_again = UINT64_MAX;
     bool recovered = false;
-    const bool reloaded = reloads_.fetch_add(1, std::memory_order_relaxed) < kMaxReloadsPerFile;
+    const bool reloaded = reloads_.Take(bad_block);
     if (reloaded) {
       const BlockRunFetchFn reload = [this](const BlockRun& run, size_t run_length, uint8_t* into) {
         return FetchBlockRun(url_, run, run_length, into, true);
@@ -648,7 +691,7 @@ class GameFileSource {
     if (reloaded) {
       outcome = recovered ? "matches" : (bad_again == UINT64_MAX ? "fetch failed" : "doesn't match either");
     }
-    Report("block " + std::to_string(bad_block) + " doesn't match its hash; from the server again: " + outcome);
+    Report("block " + std::to_string(bad_block) + " doesn't match its hash; from the server again: " + outcome, !recovered);
     return recovered;
   }
 
@@ -698,10 +741,11 @@ class GameFileSource {
       }
       if (!hashes_.Assign(std::move(list), size_, root_)) {
         std::vector<uint8_t> again;
-        const bool recovered = reloads_.fetch_add(1, std::memory_order_relaxed) < kMaxReloadsPerFile &&
-                               FetchWhole(list_url_, bytes, again, true) && hashes_.Assign(std::move(again), size_, root_);
+        const bool recovered = reloads_.Take(ReloadBudget::kListKey) && FetchWhole(list_url_, bytes, again, true) &&
+                               hashes_.Assign(std::move(again), size_, root_);
         Report(std::string("block list doesn't match the manifest's root; from the server again: ") +
-               (recovered ? "matches" : "no match"));
+                   (recovered ? "matches" : "no match"),
+               !recovered);
         if (!recovered) {
           return nullptr;
         }
@@ -711,13 +755,17 @@ class GameFileSource {
     return &hashes_;
   }
 
-  // An integrity failure, on stderr. A game may retry a failed read without end: a few lines per
-  // file say enough.
-  void Report(const std::string& what) {
-    const unsigned reported = reports_.fetch_add(1, std::memory_order_relaxed);
+  // An integrity failure, on stderr: recovered, or failed (the read fails). A game may retry a failed
+  // read without end: a few lines of each per file say enough, and failures are counted apart, so
+  // recoveries never hide one.
+  void Report(const std::string& what, bool failed) {
+    std::atomic<unsigned>& count = failed ? failure_reports_ : recovery_reports_;
+    const unsigned reported = count.fetch_add(1, std::memory_order_relaxed);
     if (reported < kMaxReportsPerFile) {
       std::fprintf(stderr, "web files: %s: %s%s\n", url_.c_str(), what.c_str(),
-                   reported + 1 == kMaxReportsPerFile ? " (no more reports for this file)" : "");
+                   reported + 1 == kMaxReportsPerFile ? (failed ? " (no more failures reported for this file)"
+                                                                 : " (no more recoveries reported for this file)")
+                                                      : "");
     }
   }
 
@@ -736,10 +784,10 @@ class GameFileSource {
   const Digest root_;
   const bool stream_;  // read once: its blocks aren't cached
   const uint64_t id_ = g_next_file_id.fetch_add(1, std::memory_order_relaxed);
-  static constexpr unsigned kMaxReportsPerFile = 3;
-  static constexpr unsigned kMaxReloadsPerFile = 3;
-  std::atomic<unsigned> reports_{0};
-  std::atomic<unsigned> reloads_{0};
+  static constexpr unsigned kMaxReportsPerFile = 3;  // of recoveries, and of failures
+  std::atomic<unsigned> recovery_reports_{0};
+  std::atomic<unsigned> failure_reports_{0};
+  ReloadBudget reloads_;
   std::mutex mutex_;
   bool loaded_ = false;  // hashes_ is set and no longer changes
   BlockHashes hashes_;
