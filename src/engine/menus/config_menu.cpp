@@ -181,7 +181,8 @@ const char *ConfigMenu::DeleteKindName(DeleteKind kind) {
   }
 }
 
-ConfigMenu::State ConfigMenu::SectionState(int cursor) const {
+ConfigMenu::State ConfigMenu::SectionState(int row) const {
+  const int cursor = ConfigLayout::SectionAt(row);
   if (cursor >= 0 && cursor < kSettingsPageCount)
     return State::Settings;
   // In-game shows the settings pages alone, so there is nothing past them.

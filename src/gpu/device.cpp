@@ -9,6 +9,7 @@
  *            See LICENSE file in the project root for full license text.
  */
 #include "gpu/device.h"
+#include "gpu/sample_count.h"
 
 #include <algorithm>
 #include <atomic>
@@ -130,25 +131,13 @@ bool BuildPresentSemaphores(VideoState &s) {
 }
 
 plume::RenderSampleCounts Video::CvarMSAASampleCount() {
-  auto &s = state();
-  plume::RenderSampleCounts requested;
-  switch (bd::cvars::Get().msaa.Get()) {
-  case 2:
-    requested = plume::RenderSampleCount::COUNT_2;
-    break;
-  case 4:
-    requested = plume::RenderSampleCount::COUNT_4;
-    break;
-  case 8:
-    requested = plume::RenderSampleCount::COUNT_8;
-    break;
-  default:
-    return plume::RenderSampleCount::COUNT_1;
-  }
-  // Power-of-two bitmask: a level is supported iff its bit is set in the mask.
-  if ((s.supported_sample_mask & requested) == 0)
-    return plume::RenderSampleCount::COUNT_1;
-  return requested;
+  // plume's counts are the power-of-two bitmask NearestSampleCount takes.
+  return NearestSampleCount(state().supported_sample_mask,
+                            bd::cvars::Get().msaa.Get());
+}
+
+bool Video::MSAASampleCountExact(i32 samples) {
+  return SampleCountExact(state().supported_sample_mask, samples);
 }
 
 // Per-signature time throttle, so a sustained failure stays visible for its

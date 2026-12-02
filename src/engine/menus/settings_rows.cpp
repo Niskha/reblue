@@ -49,6 +49,18 @@ bool RubyHidden() { return i18n::CurrentLocale() != engine::kLocaleJP; }
 // bd_boot.ini's [Voice] list gives it something to choose between.
 bool VoiceLanguageHidden() { return engine::Language().VoiceCount() < 2; }
 
+// In a browser the page owns the window (the canvas fills it, and the page's
+// Fullscreen button takes it fullscreen), the browser paces frames to the
+// display, and the site updates the game itself, so these rows have nothing to
+// drive there.
+bool HiddenInBrowser() {
+#if defined(__EMSCRIPTEN__)
+  return true;
+#else
+  return false;
+#endif
+}
+
 constexpr f64 kShadowDistanceEpsilon = 0.01;
 
 gpu::QualityPreset Preset() {
@@ -514,7 +526,8 @@ constexpr SettingRow kGameplaySettings[] = {
      .group = "menu.header.advanced",
      .binding = CvarRow<BdSetting<&cvars::Table::update_check>>(),
      .options = kOnOff,
-     .count = OptCount(kOnOff)},
+     .count = OptCount(kOnOff),
+     .hidden = HiddenInBrowser},
     {.label = "settings.gameplay.update_channel.label",
      .group = "menu.header.advanced",
      .binding = {.get =
@@ -527,7 +540,8 @@ constexpr SettingRow kGameplaySettings[] = {
                        return bd::cvars::Get().update_channel.Set(std::string(bd::ToString(static_cast<UpdateChannel>(static_cast<i32>(v))))).has_value();
                      }},
      .options = kUpdateChannel,
-     .count = OptCount(kUpdateChannel)},
+     .count = OptCount(kUpdateChannel),
+     .hidden = HiddenInBrowser},
     {.label = "settings.gameplay.developer_mode.label",
      .group = "menu.header.advanced",
      .binding = CvarRow<BdSetting<&cvars::Table::devmode>>(),
@@ -543,12 +557,14 @@ constexpr SettingRow kDisplaySettings[] = {
                  .setPair = CvarPair<UISetting<&UISettings::fullscreen>,
                                      UISetting<&UISettings::fullscreen_exclusive>>()},
      .options = kDisplayMode,
-     .count = OptCount(kDisplayMode)},
+     .count = OptCount(kDisplayMode),
+     .hidden = HiddenInBrowser},
     {.label = "settings.display.monitor.label",
      .group = "menu.header.window",
      .binding = CvarRow<UISetting<&UISettings::monitor>, RowWrite::Runtime>(),
      .ui = RowUi::SliderSteps,
-     .special = SettingSpecial::Monitor},
+     .special = SettingSpecial::Monitor,
+     .hidden = HiddenInBrowser},
     {.label = "settings.display.resolution.label",
      .group = "menu.header.window",
      .binding = {.get = RenderResolutionNum, .setText = SetRenderResolution},
@@ -563,7 +579,8 @@ constexpr SettingRow kDisplaySettings[] = {
      .ui = RowUi::SliderSteps,
      .options = kWindowSize,
      .count = OptCount(kWindowSize),
-     .windowedGated = true},
+     .windowedGated = true,
+     .hidden = HiddenInBrowser},
     {.label = "settings.display.aspect_ratio.label",
      .group = "menu.header.window",
      .binding = CvarRow<BdSetting<&cvars::Table::aspect_ratio>>(),
@@ -626,7 +643,9 @@ constexpr SettingRow kDisplaySettings[] = {
          .set =
              [](double v) { return bd::gpu::SetVsync(v != 0.0); }},
      .options = kOnOff,
-     .count = OptCount(kOnOff)},
+     .count = OptCount(kOnOff),
+     // A browser paces the canvas to the display whatever the swap chain asks.
+     .hidden = HiddenInBrowser},
 };
 
 constexpr SettingRow kGraphicsSettings[] = {
@@ -656,7 +675,13 @@ constexpr SettingRow kGraphicsSettings[] = {
      .desc = "settings.graphics.msaa.desc",
      .binding = CvarRow<BdSetting<&cvars::Table::msaa>>(),
      .options = kMSAA,
-     .count = OptCount(kMSAA)},
+     .count = OptCount(kMSAA),
+     // A count the device lacks would draw as the nearest one it has (WebGPU
+     // has 1x and 4x only), so it isn't offered as itself.
+     .optionDisabled =
+         [](const SettingOption &o) {
+           return !gpu::Video::MSAASampleCountExact(static_cast<i32>(o.num));
+         }},
     {.label = "settings.graphics.supersampling.label",
      .group = "menu.header.anti_aliasing",
      .desc = "settings.graphics.supersampling.desc",

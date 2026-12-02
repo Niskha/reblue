@@ -256,7 +256,8 @@ void ConfigMenu::UpdateFooter() {
 void ConfigMenu::PopulateNames() {
   const auto sections = static_cast<size_t>(GetLayout().SectionCount());
   section_menu_.ForEachRow(sections, [&](int, int i, AnimeData vb) {
-    vb.SetText("Name", i18n::Text(ConfigLayout::kSectionKeys[i]));
+    vb.SetText("Name",
+               i18n::Text(ConfigLayout::kSectionKeys[ConfigLayout::SectionAt(i)]));
   });
 
   // The trailing slots of a short list take the empty-list notice rather than

@@ -115,7 +115,7 @@ private:
   void SetKeybindChrome(const char *hintKey);
   void SetFooter(const FooterLabels &f);
   // The state a sidebar row leads to.
-  State SectionState(int cursor) const;
+  State SectionState(int row) const;
   // The state whose list is on screen: the one this menu is in, or, from the
   // sidebar, the one the highlighted row previews.
   State ContentState() const;

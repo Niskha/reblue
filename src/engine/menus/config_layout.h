@@ -414,6 +414,24 @@ public:
   // prefix of this, so the settings pages come first.
   static constexpr int kSectionCount =
       static_cast<int>(std::size(kSectionKeys));
+  // The title screen's sidebar, row by row, as indices into kSectionKeys. A
+  // browser has no folder to put mods or DLC in and no discs to add a language
+  // from, so it lists Achievements alone after the settings pages.
+#if defined(__EMSCRIPTEN__)
+  static constexpr int kTitleSections[] = {0, 1, 2, 3, 4, 8};
+#else
+  static constexpr int kTitleSections[] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+#endif
+  static constexpr int kTitleSectionCount =
+      static_cast<int>(std::size(kTitleSections));
+  // The section a sidebar row shows (rows past the settings pages follow
+  // kTitleSections; a row out of range is the last section).
+  static constexpr int SectionAt(int row) {
+    return row < 0 ? row
+                   : kTitleSections[row < kTitleSectionCount
+                                        ? row
+                                        : kTitleSectionCount - 1];
+  }
 
   // Engine names of the per-page settings menus, indexed by SettingsPage.
   static constexpr const char *kSettingsListNames[kSettingsPageCount] = {

@@ -102,7 +102,7 @@ void ConfigMenu::Mount() {
   // both surfaces show the same pages.
   SettingsDisableRestartRows(inGame);
   s_config_layout.SetSectionCount(inGame ? kSettingsPageCount
-                                         : ConfigLayout::kSectionCount);
+                                         : ConfigLayout::kTitleSectionCount);
   s_config_layout.SetStandalone(!inGame);
 
   auto &mods = vfs::VFS::Get().Mods();

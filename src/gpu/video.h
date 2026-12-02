@@ -164,9 +164,14 @@ public:
   // "D3D12" / "Vulkan", known before any device exists.
   static const char *BackendName();
 
-  // bd_msaa (0/2/4/8) clamped to supported_sample_mask, or COUNT_1 when off or
-  // unsupported. Boot-latched, so runtime writes apply on the next reboot.
+  // bd_msaa (0/2/4/8) as the nearest count in supported_sample_mask
+  // (gpu/sample_count.h), or COUNT_1 when off. Boot-latched, so runtime writes
+  // apply on the next reboot.
   static plume::RenderSampleCounts CvarMSAASampleCount();
+
+  // Whether an MSAA menu choice of `samples` (0/2/4/8) is drawn as chosen
+  // here, rather than as the nearest count the device has.
+  static bool MSAASampleCountExact(i32 samples);
 
   // Shared by every pipeline so descriptor set bindings survive pipeline
   // switches.
