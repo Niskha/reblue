@@ -259,9 +259,83 @@ bool KeepRetrying(unsigned attempt, uint64_t elapsed_ms) {
   return attempt < 4 || elapsed_ms + RetryDelayMs(attempt) < kRetryBudgetMs;
 }
 
+TaskThread::TaskThread(std::function<void()> on_idle, std::chrono::milliseconds idle_period)
+    : on_idle_(std::move(on_idle)), idle_period_(idle_period), thread_([this] { Run(); }) {}
+
+TaskThread::~TaskThread() {
+  {
+    std::lock_guard lock(mutex_);
+    stopping_ = true;
+  }
+  wake_.notify_all();
+  thread_.join();
+}
+
+void TaskThread::Post(std::function<void()> job) {
+  {
+    std::lock_guard lock(mutex_);
+    jobs_.push_back(std::move(job));
+  }
+  wake_.notify_one();
+}
+
+void TaskThread::Run() {
+  std::unique_lock lock(mutex_);
+  while (true) {
+    const auto ready = [this] { return stopping_ || !jobs_.empty(); };
+    if (on_idle_ && idle_period_.count() > 0) {
+      if (!wake_.wait_for(lock, idle_period_, ready)) {
+        lock.unlock();
+        on_idle_();
+        lock.lock();
+        continue;
+      }
+    } else {
+      wake_.wait(lock, ready);
+    }
+    if (jobs_.empty()) {
+      return;  // stopping, every posted job done
+    }
+    std::function<void()> job = std::move(jobs_.front());
+    jobs_.pop_front();
+    lock.unlock();
+    job();
+    lock.lock();
+  }
+}
+
+BlockRunFetchFn ServeEarlyRun(BlockRun run, std::vector<uint8_t> bytes, BlockRunFetchFn fetch) {
+  auto early = std::make_shared<std::vector<uint8_t>>(std::move(bytes));
+  auto served = std::make_shared<std::atomic<bool>>(false);
+  return [run, early, served, fetch = std::move(fetch)](const BlockRun& wanted, size_t length, uint8_t* out) {
+    if (wanted.first == run.first && wanted.count == run.count && length == early->size() && !served->exchange(true)) {
+      std::memcpy(out, early->data(), length);
+      return true;
+    }
+    return fetch(wanted, length, out);
+  };
+}
+
+size_t StreamBlockBytes(std::string_view path) {
+  return path.starts_with("movie/") ? kMovieStreamBlockBytes : kStreamBlockBytes;
+}
+
+void StreamWaitStats::Add(uint64_t waited_us, bool opening) {
+  wait_us.fetch_add(waited_us, std::memory_order_relaxed);
+  if (opening) {
+    return;
+  }
+  if (waited_us >= kStreamStallUs) {
+    stalls.fetch_add(1, std::memory_order_relaxed);
+  }
+  uint64_t longest = longest_us.load(std::memory_order_relaxed);
+  while (waited_us > longest && !longest_us.compare_exchange_weak(longest, waited_us, std::memory_order_relaxed)) {
+  }
+}
+
 StreamWindow::StreamWindow(uint64_t size, size_t block_bytes, FetchRangeFn fetch, QueuePrefetchFn queue,
-                           std::atomic<uint64_t>* wait_us)
-    : size_(size), block_bytes_(block_bytes), fetch_(std::move(fetch)), queue_(std::move(queue)), wait_us_(wait_us) {}
+                           StreamWaitStats* stats)
+    : size_(size), block_bytes_(block_bytes), fetch_(std::move(fetch)), queue_(std::move(queue)), stats_(stats) {}
 
 uint64_t StreamWindow::BlockCount() const { return (size_ + block_bytes_ - 1) / block_bytes_; }
 
@@ -300,6 +374,7 @@ ssize_t StreamWindow::Read(uint8_t* buf, size_t len, uint64_t offset) {
     const uint64_t index = position / block_bytes_;
     std::unique_lock lock(mutex_);
     if (current_.index != index) {
+      const bool opening = current_.index == UINT64_MAX;
       const auto waited_from = std::chrono::steady_clock::now();
       if (next_.index == index) {
         ready_.wait(lock, [&] { return !next_pending_; });
@@ -320,10 +395,11 @@ ssize_t StreamWindow::Read(uint8_t* buf, size_t len, uint64_t offset) {
         }
         current_ = std::move(block);
       }
-      if (wait_us_ != nullptr) {
-        wait_us_->fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                                      std::chrono::steady_clock::now() - waited_from)
-                                                      .count()));
+      if (stats_ != nullptr) {
+        stats_->Add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                              std::chrono::steady_clock::now() - waited_from)
+                                              .count()),
+                    opening);
       }
     }
     const size_t within = static_cast<size_t>(position - index * block_bytes_);
@@ -352,13 +428,9 @@ using wasmfs::oflags_t;
 std::atomic<uint64_t> g_requests{0};
 std::atomic<uint64_t> g_bytes{0};
 // Time game threads spent waiting for data in read(): for streams and for other files.
-std::atomic<uint64_t> g_stream_wait_us{0};
+StreamWaitStats g_stream_waits;
 std::atomic<uint64_t> g_file_wait_us{0};
 std::atomic<uint64_t> g_bad_blocks{0};
-
-// Read-ahead unit for streams: the opening movie plays at about 1.1 MiB/s, so a block lasts close to
-// a second, which covers a round trip with room to spare.
-constexpr size_t kStreamBlockBytes = 1u << 20;
 
 class WaitTimer {
  public:
@@ -497,6 +569,23 @@ bool FetchBlockRun(const std::string& versioned_url, const BlockRun& run, size_t
       [&](emscripten_fetch_t* fetch) { std::memcpy(out, fetch->data, length); }, reload);
 }
 
+// Block lists are fetched on this thread while the first read of their file fetches its first run
+// (GameFileSource::Hashes). Idle, it prints the traffic every 30 s while it changes
+// (ReportGameFileTraffic), so the log and bug reports show reads that waited and streams that stalled.
+TaskThread& ListThread() {
+  static TaskThread& thread = *new TaskThread(
+      [] {
+        static uint64_t reported = 0;
+        const uint64_t now = g_requests.load(std::memory_order_relaxed);
+        if (now != reported) {
+          reported = now;
+          ReportGameFileTraffic();
+        }
+      },
+      std::chrono::seconds(30));
+  return thread;
+}
+
 // Recently read blocks of hashed files, shared by all of them: small reads near each other (the
 // norm, median 2 KiB) are served from here rather than from a request each.
 constexpr uint64_t kBlockCacheBytes = 16u << 20;
@@ -516,14 +605,14 @@ class GameFileSource {
 
   // Bytes [offset, offset + length) into out, inside the file; false on failure.
   bool Read(uint64_t offset, size_t length, uint8_t* out) {
-    const BlockHashes* hashes = Hashes();
+    BlockCache* cache = stream_ ? nullptr : &SharedBlockCache();
+    BlockRunFetchFn fetch = [this](const BlockRun& run, size_t run_length, uint8_t* into) {
+      return FetchBlockRun(url_, run, run_length, into, false);
+    };
+    const BlockHashes* hashes = Hashes(offset, length, cache, fetch);
     if (hashes == nullptr) {
       return false;
     }
-    BlockCache* cache = stream_ ? nullptr : &SharedBlockCache();
-    const BlockRunFetchFn fetch = [this](const BlockRun& run, size_t run_length, uint8_t* into) {
-      return FetchBlockRun(url_, run, run_length, into, false);
-    };
     uint64_t bad_block = UINT64_MAX;
     if (ReadThroughBlocks(id_, size_, *hashes, cache, offset, length, out, fetch, &bad_block)) {
       return true;
@@ -557,14 +646,44 @@ class GameFileSource {
 
  private:
   // The checked block list, fetched once; null (and fetched again next time) on failure. A list that
-  // doesn't match the root is asked for again from the server, as a bad block is.
-  const BlockHashes* Hashes() {
+  // doesn't match the root is asked for again from the server, as a bad block is. The first read
+  // fetches the list on the list thread while it fetches its own first run here, so opening a file
+  // costs one round trip rather than two (a scene's load opens about 50 files one after another);
+  // fetch then serves that run, which ReadThroughBlocks checks against the list as any other.
+  const BlockHashes* Hashes(uint64_t offset, size_t length, BlockCache* cache, BlockRunFetchFn& fetch) {
     std::lock_guard lock(mutex_);
     if (!loaded_) {
       const uint64_t bytes = HashBlockCount(size_) * kDigestBytes;
+      auto list_job = std::make_shared<ListJob>();
+      ListThread().Post([list_job, url = list_url_, bytes] {
+        std::vector<uint8_t> fetched;
+        const bool ok = FetchWhole(url, bytes, fetched);
+        {
+          std::lock_guard job_lock(list_job->mutex);
+          list_job->ok = ok;
+          list_job->list = std::move(fetched);
+          list_job->done = true;
+        }
+        list_job->ready.notify_all();
+      });
+      const std::vector<BlockRun> runs = PlanBlockRuns(offset, length, size_, [&](uint64_t index) {
+        return cache != nullptr && cache->Find(id_, index) != nullptr;
+      });
+      if (!runs.empty()) {
+        std::vector<uint8_t> early(static_cast<size_t>(BlockRunBytes(runs.front(), size_)));
+        // A failed early fetch is no failure: ReadThroughBlocks asks for the run again, and says why.
+        if (FetchBlockRun(url_, runs.front(), early.size(), early.data(), false)) {
+          fetch = ServeEarlyRun(runs.front(), std::move(early), std::move(fetch));
+        }
+      }
       std::vector<uint8_t> list;
-      if (!FetchWhole(list_url_, bytes, list)) {
-        return nullptr;
+      {
+        std::unique_lock job_lock(list_job->mutex);
+        list_job->ready.wait(job_lock, [&] { return list_job->done; });
+        if (!list_job->ok) {
+          return nullptr;
+        }
+        list = std::move(list_job->list);
       }
       if (!hashes_.Assign(std::move(list), size_, root_)) {
         std::vector<uint8_t> again;
@@ -590,6 +709,15 @@ class GameFileSource {
                    reported + 1 == kMaxReportsPerFile ? " (no more reports for this file)" : "");
     }
   }
+
+  // A block list fetched on the list thread.
+  struct ListJob {
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool done = false;
+    bool ok = false;
+    std::vector<uint8_t> list;
+  };
 
   const std::string url_;
   const std::string list_url_;
@@ -635,57 +763,31 @@ class RangeFile : public wasmfs::DataFile {
   uint64_t size_;
 };
 
-// One thread fetches every stream's next block, in the order they are asked for (StreamWindow).
-class Prefetcher {
- public:
-  static Prefetcher& Get() {
-    static Prefetcher& prefetcher = *new Prefetcher;
-    return prefetcher;
-  }
-
-  void Queue(std::shared_ptr<StreamWindow> window, uint64_t index) {
-    {
-      std::lock_guard lock(mutex_);
-      jobs_.emplace_back(std::move(window), index);
-    }
-    wake_.notify_one();
-  }
-
- private:
-  Prefetcher() {
-    std::thread([this] { Run(); }).detach();
-  }
-
-  void Run() {
-    while (true) {
-      std::pair<std::shared_ptr<StreamWindow>, uint64_t> job;
-      {
-        std::unique_lock lock(mutex_);
-        wake_.wait(lock, [this] { return !jobs_.empty(); });
-        job = std::move(jobs_.front());
-        jobs_.pop_front();
-      }
-      job.first->RunPrefetch(job.second);
-    }
-  }
-
-  std::mutex mutex_;
-  std::condition_variable wake_;
-  std::deque<std::pair<std::shared_ptr<StreamWindow>, uint64_t>> jobs_;
-};
+// Streams' next blocks are fetched on two threads, in the order asked for (StreamWindow): one for
+// movies and one for other streams, so streamed music never queues in front of a cutscene's block.
+TaskThread& PrefetchThread(bool movie) {
+  static TaskThread& movies = *new TaskThread;
+  static TaskThread& others = *new TaskThread;
+  return movie ? movies : others;
+}
 
 // A stream (a movie, streamed music): read front to back while it plays, and far too large to keep.
-// Its reads go through a StreamWindow, whose next block the Prefetcher fetches; nothing is cached.
+// Its reads go through a StreamWindow, whose next block a prefetch thread fetches; nothing is cached.
 class StreamFile : public wasmfs::DataFile {
  public:
-  StreamFile(mode_t mode, backend_t backend, std::shared_ptr<GameFileSource> source) : DataFile(mode, backend) {
+  // block_bytes: StreamBlockBytes of its path; movie: its read-ahead goes on the movies' thread.
+  StreamFile(mode_t mode, backend_t backend, std::shared_ptr<GameFileSource> source, size_t block_bytes, bool movie)
+      : DataFile(mode, backend) {
     const uint64_t size = source->size();
     window_ = std::make_shared<StreamWindow>(
-        size, kStreamBlockBytes,
+        size, block_bytes,
         [source = std::move(source)](uint64_t offset, size_t length, uint8_t* out) {
           return source->Read(offset, length, out);
         },
-        [this](uint64_t index) { Prefetcher::Get().Queue(window_, index); }, &g_stream_wait_us);
+        [this, movie](uint64_t index) {
+          PrefetchThread(movie).Post([window = window_, index] { window->RunPrefetch(index); });
+        },
+        &g_stream_waits);
   }
 
  private:
@@ -752,7 +854,9 @@ class RangeBackend : public wasmfs::Backend {
     auto source = std::make_shared<GameFileSource>(GameFileUrl(base_url_, path, entry.root),
                                                    BlockListUrl(base_url_, path, entry.root), entry.size, root, stream);
     if (stream) {
-      return std::make_shared<StreamFile>(mode, this, std::move(source));
+      const std::string_view relative = std::string_view(path).substr(1);
+      return std::make_shared<StreamFile>(mode, this, std::move(source), StreamBlockBytes(relative),
+                                          relative.starts_with("movie/"));
     }
     return std::make_shared<RangeFile>(mode, this, std::move(source));
   }
@@ -814,6 +918,10 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
   for (const ManifestEntry& entry : entries) {
     files.emplace("/" + entry.path, entry);
   }
+  // The backend's threads start now, from the thread pool, rather than on a file's first read.
+  ListThread();
+  PrefetchThread(true);
+  PrefetchThread(false);
   wasmfs::backend_t backend = wasmfs::wasmFS.addBackend(std::make_unique<RangeBackend>(base, std::move(files), std::move(stream_prefixes)));
   // The C API names the same Backend through an opaque handle type.
   if (wasmfs_create_directory(const_cast<char*>(mount_point), 0755, reinterpret_cast<::backend_t>(backend)) != 0) {
@@ -838,11 +946,14 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
 }
 
 void ReportGameFileTraffic() {
-  std::printf("web files: %llu requests, %.1f MiB so far; reads waited %.2f s (streams %.2f s); %llu bad blocks\n",
-              static_cast<unsigned long long>(g_requests.load(std::memory_order_relaxed)),
-              g_bytes.load(std::memory_order_relaxed) / 1048576.0,
-              (g_file_wait_us.load() + g_stream_wait_us.load()) / 1e6, g_stream_wait_us.load() / 1e6,
-              static_cast<unsigned long long>(g_bad_blocks.load(std::memory_order_relaxed)));
+  std::printf(
+      "web files: %llu requests, %.1f MiB so far; reads waited %.2f s (streams %.2f s); stream stalls %llu (longest "
+      "%.0f ms); %llu bad blocks\n",
+      static_cast<unsigned long long>(g_requests.load(std::memory_order_relaxed)),
+      g_bytes.load(std::memory_order_relaxed) / 1048576.0,
+      (g_file_wait_us.load() + g_stream_waits.wait_us.load()) / 1e6, g_stream_waits.wait_us.load() / 1e6,
+      static_cast<unsigned long long>(g_stream_waits.stalls.load()), g_stream_waits.longest_us.load() / 1e3,
+      static_cast<unsigned long long>(g_bad_blocks.load(std::memory_order_relaxed)));
 }
 
 #endif

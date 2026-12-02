@@ -10,13 +10,18 @@
 #include <sys/types.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
+
+#include "platform/block_fetch.h"
 
 namespace bd::platform {
 
@@ -75,12 +80,66 @@ constexpr uint64_t kRetryBudgetMs = 5 * 60 * 1000;
 // at least 4 attempts, then as long as the next one would start within kRetryBudgetMs.
 bool KeepRetrying(unsigned attempt, uint64_t elapsed_ms);
 
+// One background thread running the jobs posted to it, in order. With an idle callback, the thread
+// also calls it every idle_period while no job is waiting (a periodic report). The thread runs for
+// the life of the program: the browser build makes a few at mount and never ends them; a test may
+// end one by destroying it, which finishes the jobs already posted first.
+class TaskThread {
+ public:
+  explicit TaskThread(std::function<void()> on_idle = nullptr,
+                      std::chrono::milliseconds idle_period = std::chrono::milliseconds(0));
+  ~TaskThread();
+  TaskThread(const TaskThread&) = delete;
+  TaskThread& operator=(const TaskThread&) = delete;
+
+  void Post(std::function<void()> job);
+
+ private:
+  void Run();
+
+  std::function<void()> on_idle_;
+  const std::chrono::milliseconds idle_period_;
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  std::deque<std::function<void()>> jobs_;
+  bool stopping_ = false;
+  std::thread thread_;  // last: started once the members above exist
+};
+
+// A block run fetched before its file's block list arrived (the first read of a file asks for the
+// list and its first run at the same time, web_files.cpp): fetch serves those bytes the first time
+// exactly that run is asked for, and fetches as usual otherwise. The bytes are checked against the
+// list like any fetched run (ReadThroughBlocks), so fetching early trusts nothing more.
+BlockRunFetchFn ServeEarlyRun(BlockRun run, std::vector<uint8_t> bytes, BlockRunFetchFn fetch);
+
+// Read-ahead unit of a stream at path (a manifest path, "movie/ev001.sfd"). Cutscene movies run at
+// up to about 2.2 MiB/s and their player buffers about 11 MiB before it starts: 4 MiB blocks are
+// fetched as one request each (a run of 4 block URLs) and last about 2 s, against 0.5 s for a
+// 1 MiB block, which a distant player's round trip can exceed. Streamed music runs far slower and
+// keeps the 1 MiB block, holding less of the heap.
+inline constexpr size_t kStreamBlockBytes = size_t{1} << 20;
+inline constexpr size_t kMovieStreamBlockBytes = size_t{4} << 20;
+static_assert(kMovieStreamBlockBytes % kFetchBlockBytes == 0 && kMovieStreamBlockBytes / kFetchBlockBytes <= kMaxRunBlocks);
+size_t StreamBlockBytes(std::string_view path);
+
+// How long streams' readers waited for data: in all, how many waits were long enough to show
+// (kStreamStallUs, a few frames: playback froze), and the longest. A stream's first block (opening
+// it) counts in the total only: a cutscene that starts late is not one that freezes.
+inline constexpr uint64_t kStreamStallUs = 50000;
+struct StreamWaitStats {
+  std::atomic<uint64_t> wait_us{0};
+  std::atomic<uint64_t> stalls{0};
+  std::atomic<uint64_t> longest_us{0};
+
+  void Add(uint64_t waited_us, bool opening = false);
+};
+
 // The read-ahead window of a stream (a movie, streamed music: read front to back, too large to
 // keep). Reads are served from the block being read; the next block is asked for (queue) as soon
 // as one is read from, and fetched elsewhere (RunPrefetch), so a reader keeping pace with playback
 // never waits on the network. A read elsewhere (a seek), or one whose read-ahead failed, fetches
 // its block itself. Only two blocks are held. Thread-safe; the browser build runs the fetches on
-// one prefetch thread (web_files.cpp).
+// a prefetch thread, one for movies and one for other streams (web_files.cpp).
 class StreamWindow {
  public:
   // Fills out with bytes [offset, offset + length) of the stream, false on failure.
@@ -89,10 +148,10 @@ class StreamWindow {
   using QueuePrefetchFn = std::function<void(uint64_t index)>;
 
   StreamWindow(uint64_t size, size_t block_bytes, FetchRangeFn fetch, QueuePrefetchFn queue,
-               std::atomic<uint64_t>* wait_us = nullptr);
+               StreamWaitStats* stats = nullptr);
 
   // Up to len bytes from offset into buf: the count, 0 at or past the end, -EIO if nothing could be
-  // fetched. wait_us, if given, gains the time spent waiting for blocks.
+  // fetched. stats, if given, gains each wait for a block.
   ssize_t Read(uint8_t* buf, size_t len, uint64_t offset);
 
   // Fetches block index for the read-ahead (a queued request).
@@ -114,7 +173,7 @@ class StreamWindow {
   const size_t block_bytes_;
   FetchRangeFn fetch_;
   QueuePrefetchFn queue_;
-  std::atomic<uint64_t>* wait_us_;
+  StreamWaitStats* stats_;
   std::mutex mutex_;
   std::condition_variable ready_;
   Block current_;
@@ -127,11 +186,13 @@ class StreamWindow {
 // Mounts base_url's files, as base_url/manifest.txt lists them, at mount_point. Sizes come from the
 // manifest, which must give every file's root; a read is made by synchronous requests for 1 MiB
 // block URLs on the calling thread, which must not be the page's main thread (synchronous requests
-// are allowed on workers only). Files under stream_prefixes
-// ("movie/") are streams: read ahead a block at a time in the background, and never kept.
+// are allowed on workers only). A file's first read fetches its block list and its first blocks at
+// once. Files under stream_prefixes ("movie/") are streams: read ahead a block at a time in the
+// background (StreamBlockBytes), and never kept.
 bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<std::string> stream_prefixes);
 
-// Prints the requests made and bytes received so far.
+// Prints the requests made, bytes received, time reads waited and streams' stalls so far. The
+// backend prints it every 30 s while the counts change, so a stall shows in the log and in reports.
 void ReportGameFileTraffic();
 #endif
 
