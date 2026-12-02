@@ -36,7 +36,9 @@ enum class RowUi : int {
   Action,
 };
 
-enum class SettingAction { None, Keybinds };
+// What an Action row does when chosen. ReportProblem and QuitGame are browser-only rows
+// (platform/web_page.h): the page's problem report, and leaving the game for the homepage.
+enum class SettingAction { None, Keybinds, ReportProblem, QuitGame };
 
 std::string SettingsPageLabel(SettingsPage page);
 

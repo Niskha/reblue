@@ -33,6 +33,23 @@ namespace bd::engine {
 
 namespace {
 
+// The word on an action row's button, and on the footer while it is highlighted.
+const char *ActionLabelKey(SettingAction action) {
+  switch (action) {
+  case SettingAction::ReportProblem:
+    return "footer.report";
+  case SettingAction::QuitGame:
+    return "footer.quit";
+  default:
+    return "footer.configure";
+  }
+}
+
+} // namespace
+
+
+namespace {
+
 constexpr rex::ui::Color kHighlightYellow = rex::ui::Color::FromARGB8(0xFFFFDC00u);
 constexpr rex::ui::Color kReorderGold = rex::ui::Color::FromARGB8(0xFFFFD700u);
 constexpr rex::ui::Color kFixedGray = rex::ui::Color::FromARGB8(0xFFA0A0A0u);
@@ -221,7 +238,8 @@ void ConfigMenu::UpdateFooter() {
     const bool action =
         cursor >= 0 && SettingsRowUi(settings_page_, cursor) == RowUi::Action &&
         !SettingsDisabled(settings_page_, cursor);
-    SetFooter({.a = action ? "footer.configure" : nullptr, .b = "footer.back"});
+    SetFooter({.a = action ? ActionLabelKey(SettingsRowAction(settings_page_, cursor)) : nullptr,
+               .b = "footer.back"});
     break;
   }
   case State::AchvList:
@@ -244,6 +262,7 @@ void ConfigMenu::UpdateFooter() {
   case State::ConfirmDelete:
   case State::ConfirmReboot:
   case State::ConfirmResetBinds:
+  case State::ConfirmQuit:
     SetFooter({});
     break;
   default:
@@ -386,7 +405,7 @@ void ConfigMenu::RefreshSettingsVisuals() {
       hideButtons(vb);
       const auto &opt = kSettingOptVars[0];
       vb.SetFloat(opt.vis, 1.0);
-      vb.SetText(opt.name, i18n::Text("footer.configure"));
+      vb.SetText(opt.name, i18n::Text(ActionLabelKey(SettingsRowAction(page, i))));
       vb.SetString(opt.wnd, kWndBtnOff);
       vb.SetFloat(opt.dim, DimFor(disabled));
       return;

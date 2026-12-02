@@ -52,6 +52,7 @@ public:
     ConfirmDelete,
     ConfirmReboot,
     ConfirmResetBinds,
+    ConfirmQuit,
     Closing,
     Count,
   };
@@ -157,6 +158,7 @@ private:
   void HandleConfirmDelete();
   void HandleConfirmReboot();
   void HandleConfirmResetBinds();
+  void HandleConfirmQuit();
 
   AnimeMenu *SectionMenu();
   AnimeMenu *ModsMenu();
@@ -196,6 +198,7 @@ private:
   void EnterConfirmDelete();
   void EnterConfirmReboot();
   void EnterConfirmResetBinds();
+  void EnterConfirmQuit();
   void EnterClosing();
 
   void RefreshSection();

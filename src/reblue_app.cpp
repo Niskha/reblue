@@ -264,6 +264,12 @@ rex::Result<void> ReblueApp::OnConfigure(rex::SettingsRegistry &settings) {
   title("hid.sdl.mappings_file",
         (rex::platform::GetExecutableFolder() / "gamecontrollerdb.txt").string());
 #endif
+#if defined(__EMSCRIPTEN__)
+  // In a browser the player can't keep the game running between visits, and a tab may be closed at
+  // any time: the camp menu offers Save anywhere, not only at save points. A setting of the player's
+  // own (the config menu, the homepage's settings page) still wins over this default.
+  title("bd.save_anywhere", "true");
+#endif
   title("ui.min_width", "640");
   title("ui.min_height", "360");
   title("ui.cursor_timeout", "5");

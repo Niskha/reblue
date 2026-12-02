@@ -28,6 +28,7 @@
 #include "engine/settings.h"
 #include "gpu/gpu.h"
 #include "platform/platform.h"
+#include "platform/web_page.h"
 #include "ui/ui.h"
 
 namespace bd::engine {
@@ -60,6 +61,9 @@ bool HiddenInBrowser() {
   return false;
 #endif
 }
+
+// The rows only a browser build has: they reach the page (platform/web_page.h).
+bool BrowserOnly() { return !platform::web::Available(); }
 
 constexpr f64 kShadowDistanceEpsilon = 0.01;
 
@@ -542,6 +546,32 @@ constexpr SettingRow kGameplaySettings[] = {
      .options = kUpdateChannel,
      .count = OptCount(kUpdateChannel),
      .hidden = HiddenInBrowser},
+    // The browser's own rows: debug information, a problem report, and leaving for the homepage.
+    {.label = "settings.gameplay.telemetry.label",
+     .group = "menu.header.browser",
+     .desc = "settings.gameplay.telemetry.desc",
+     .binding = {.get = ReadRow<BdSetting<&cvars::Table::telemetry>>,
+                 .set =
+                     [](double v) {
+                       const bool written = WriteSetting(BdSetting<&cvars::Table::telemetry>(), v, RowWrite::FromCode);
+                       platform::web::TelemetryChanged(v != 0);
+                       return written;
+                     }},
+     .options = kOnOff,
+     .count = OptCount(kOnOff),
+     .hidden = BrowserOnly},
+    {.label = "settings.gameplay.report_problem.label",
+     .group = "menu.header.browser",
+     .desc = "settings.gameplay.report_problem.desc",
+     .ui = RowUi::Action,
+     .hidden = BrowserOnly,
+     .action = SettingAction::ReportProblem},
+    {.label = "settings.gameplay.quit_game.label",
+     .group = "menu.header.browser",
+     .desc = "settings.gameplay.quit_game.desc",
+     .ui = RowUi::Action,
+     .hidden = BrowserOnly,
+     .action = SettingAction::QuitGame},
     {.label = "settings.gameplay.developer_mode.label",
      .group = "menu.header.advanced",
      .binding = CvarRow<BdSetting<&cvars::Table::devmode>>(),
@@ -551,6 +581,19 @@ constexpr SettingRow kGameplaySettings[] = {
 };
 
 constexpr SettingRow kDisplaySettings[] = {
+    // In a browser, fullscreen is the page's (the whole tab), not a window mode. It isn't saved:
+    // a browser enters fullscreen only on the player's own key press or click.
+    {.label = "settings.display.browser_fullscreen.label",
+     .group = "menu.header.window",
+     .binding = {.get = [] { return platform::web::Fullscreen() ? 1.0 : 0.0; },
+                 .set =
+                     [](double v) {
+                       platform::web::SetFullscreen(v != 0);
+                       return true;
+                     }},
+     .options = kOnOff,
+     .count = OptCount(kOnOff),
+     .hidden = BrowserOnly},
     {.label = "settings.display.display_mode.label",
      .group = "menu.header.window",
      .binding = {.get = DisplayModeNum,

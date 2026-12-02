@@ -21,12 +21,14 @@
 #include "engine/menus/config_layout.h"
 #include "engine/menus/config_menu_data.h"
 #include "platform/platform.h"
+#include "platform/web_page.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <utility>
 
+#include <rex/app/app.h>
 #include <rex/types.h>
 
 namespace bd::engine {
@@ -300,11 +302,23 @@ void ConfigMenu::HandleSettings() {
           sfx::Play(sfx::kDisabled);
           return;
       }
-      if (SettingsRowAction(page, row) == SettingAction::Keybinds) {
+      switch (SettingsRowAction(page, row)) {
+      case SettingAction::Keybinds:
         bind_chip_ = Glyphs::Get().Resolved() == GlyphSet::Keyboard
                          ? 0
                          : kBindPadChip;
         Transition(State::Keybinds);
+        break;
+      case SettingAction::ReportProblem:
+        // The page's report form takes the keyboard while it is open; the menu stays as it is.
+        sfx::Play(sfx::kOpen);
+        platform::web::ReportProblem();
+        break;
+      case SettingAction::QuitGame:
+        Transition(State::ConfirmQuit);
+        break;
+      case SettingAction::None:
+        break;
       }
       return;
     }
@@ -836,6 +850,26 @@ void ConfigMenu::HandleConfirmResetBinds() {
   }
 
   Transition(State::Keybinds);
+}
+
+void ConfigMenu::HandleConfirmQuit() {
+  if (!confirm_popup_.Poll())
+    return;
+
+  const bool confirmed = confirm_popup_.Confirmed();
+  confirm_popup_.Kill();
+
+  if (confirmed) {
+    // Settings changed in this visit are written first; the page then goes back to the homepage
+    // (Module.onAppExit).
+    FlushSettings();
+    REXBD_INFO("quit to the homepage from the config menu");
+    rex::app::RequestShutdown(0);
+    Transition(State::Closing);
+    return;
+  }
+  REXBD_DEBUG("config quit declined");
+  Transition(State::Settings);
 }
 
 } // namespace bd::engine

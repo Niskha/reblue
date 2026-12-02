@@ -121,6 +121,10 @@ ConfigMenu::BuildStates() {
          &ConfigMenu::NoMenu,
          &ConfigMenu::ExitConfirm, &ConfigMenu::EnterConfirmResetBinds, nullptr,
          &ConfigMenu::HandleConfirmResetBinds},
+        {State::ConfirmQuit, InputOwner::Config, nullptr, false, true,
+         &ConfigMenu::NoMenu,
+         &ConfigMenu::ExitConfirm, &ConfigMenu::EnterConfirmQuit, nullptr,
+         &ConfigMenu::HandleConfirmQuit},
         {State::Closing, InputOwner::Config, nullptr, false, true, nullptr,
          nullptr, &ConfigMenu::EnterClosing, nullptr, nullptr},
   }};
@@ -519,7 +523,7 @@ void ConfigMenu::Transition(State next) {
         else if (next == State::Keybinds ||
             next == State::KeybindCapture || next == State::Reorder ||
             next == State::ConfirmDelete || next == State::ConfirmReboot ||
-            next == State::ConfirmResetBinds || next == State::LangAdd ||
+            next == State::ConfirmResetBinds || next == State::ConfirmQuit || next == State::LangAdd ||
             next == State::LangPick) {
             sfx::Play(sfx::kOpen);
         }
@@ -789,6 +793,15 @@ void ConfigMenu::EnterConfirmResetBinds() {
                         i18n::Text("menu.confirm.undone").c_str());
   ActivateOnly(nullptr);
   REXBD_DEBUG("config state -> CONFIRM_RESET_BINDS");
+}
+
+// The browser's Quit row (SettingAction::QuitGame): the game's own confirmation, which reminds the
+// player to save first, since what isn't saved is lost when the page goes back to the homepage.
+void ConfigMenu::EnterConfirmQuit() {
+  confirm_popup_.Create(task_, i18n::Text("menu.confirm.quit_game").c_str(),
+                        i18n::Text("menu.confirm.quit_game_save").c_str());
+  ActivateOnly(nullptr);
+  REXBD_DEBUG("config state -> CONFIRM_QUIT");
 }
 
 void ConfigMenu::EnterClosing() { REXBD_DEBUG("config state -> CLOSING"); }

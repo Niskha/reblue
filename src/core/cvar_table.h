@@ -221,6 +221,11 @@ public:
   REX_SETTING(bool, save_anywhere, false,
               "Keep the camp menu's Save entry usable away from save points. "
               "May cause softlocks and other oddities.");
+  // Browser builds: whether the page sends anonymous debug information (the log, errors,
+  // performance). Off, nothing is sent unless the player reports a problem. The page reads it from
+  // the profile's settings file before the game starts (platform/web_page.h).
+  REX_SETTING(bool, telemetry, true,
+              "Browser: send anonymous debug information (the game's log, errors and performance).");
   REX_SETTING(bool, disable_tutorials, false,
               "Skip the tutorial pages. The story letters, the warp map and "
               "the loading animation still play.");
