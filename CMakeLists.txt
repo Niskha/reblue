@@ -255,6 +255,9 @@ foreach(target IN LISTS REBLUE_WEBGPU_TARGETS)
     target_link_options(${target} PRIVATE
         "--pre-js=${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/plume/plume_webgpu_device.js"
         "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$addRunDependency,$removeRunDependency")
+    # A --pre-js is no input CMake knows of: without this, editing it left the page linked with the old one.
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/plume/plume_webgpu_device.js")
 endforeach()
 
 foreach(target IN LISTS REBLUE_D3D12_TARGETS)
