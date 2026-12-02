@@ -84,6 +84,15 @@ FetchCheck CheckWholeResponse(unsigned status, uint64_t received, uint64_t max_b
 // most 4000.
 uint32_t RetryDelayMs(unsigned attempt);
 
+// How long a request that keeps failing for a reason worth retrying (no network, a timeout, a busy
+// server) is retried before the game's read fails: long enough to ride out a dropped connection or
+// a laptop waking, rather than the game seeing a read error after a few seconds.
+constexpr uint64_t kRetryBudgetMs = 5 * 60 * 1000;
+
+// Whether to try a request again after attempt `attempt` failed, elapsed_ms after its first try:
+// at least 4 attempts, then as long as the next one would start within kRetryBudgetMs.
+bool KeepRetrying(unsigned attempt, uint64_t elapsed_ms);
+
 // The read-ahead window of a stream (a movie, streamed music: read front to back, too large to
 // keep). Reads are served from the block being read; the next block is asked for (queue) as soon
 // as one is read from, and fetched elsewhere (RunPrefetch), so a reader keeping pace with playback
@@ -134,8 +143,9 @@ class StreamWindow {
 
 #if defined(__EMSCRIPTEN__)
 // Mounts base_url's files, as base_url/manifest.txt lists them, at mount_point. Sizes come from the
-// manifest; a read is an HTTP range request made on the calling thread, which must not be the page's
-// main thread (synchronous requests are allowed on workers only). Files under stream_prefixes
+// manifest; a read is made by synchronous requests on the calling thread (1 MiB block URLs for a
+// file with a root in the manifest, a range request otherwise), which must not be the page's main
+// thread (synchronous requests are allowed on workers only). Files under stream_prefixes
 // ("movie/") are streams: read ahead a block at a time in the background, and never kept.
 bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<std::string> stream_prefixes);
 

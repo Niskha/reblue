@@ -1,7 +1,7 @@
 /**
  * @file    platform/web_files.cpp
  * @brief   Game files in a browser: a WASMFS backend mounted at a directory that reads each file on
- *          demand with HTTP range requests.
+ *          demand over HTTP.
  *
  * @license   BSD 3-Clause License
  *            See LICENSE file in the project root for full license text.
@@ -10,12 +10,13 @@
 // Emscripten's own fetch backend learns a file's size from the network, and the SDK stats every
 // file under the game folder when it mounts it, so that backend downloaded most of the disc before
 // the game read anything. Here sizes come from a manifest served beside the files (manifest.txt:
-// "<size> [sha256-64k:<root>] <path>" per line), and a read is one synchronous range request on the
+// "<size> [sha256-64k:<root>] <path>" per line), and a read is made by synchronous requests on the
 // calling thread: game threads are workers, where synchronous requests are allowed, so nothing
 // waits on the page's main thread and no proxy thread is needed. When the manifest gives a file's
-// root, the file is read at <path>?v=<root>, a URL the browser caches as immutable, and every read
-// is widened to whole 64 KiB blocks checked against the file's block list
-// (platform/block_hashes.h). The manifest and every response are untrusted: paths are validated,
+// root, the file is read as fixed 1 MiB block URLs (<path>?v=<root>&b=<n>, cached by the browser as
+// immutable; runs of up to 8, platform/block_fetch.h, decision 0014), each checked against the
+// file's block list of 64 KiB hashes (platform/block_hashes.h). A file without a root is read by
+// unchecked range requests, so a deployment's manifest should give every file one. The manifest and every response are untrusted: paths are validated,
 // URLs percent-encoded, and a response must hold exactly the bytes asked for.
 #include "platform/web_files.h"
 
@@ -27,7 +28,9 @@
 #include <unordered_set>
 
 #if defined(__EMSCRIPTEN__)
+#include <emscripten/em_js.h>
 #include <emscripten/fetch.h>
+#include <emscripten/proxying.h>
 #include <emscripten/threading.h>
 #include <emscripten/wasmfs.h>
 #include <fcntl.h>
@@ -355,6 +358,10 @@ uint32_t RetryDelayMs(unsigned attempt) {
   return std::min<uint32_t>(250u << shift, 4000u);
 }
 
+bool KeepRetrying(unsigned attempt, uint64_t elapsed_ms) {
+  return attempt < 4 || elapsed_ms + RetryDelayMs(attempt) < kRetryBudgetMs;
+}
+
 StreamWindow::StreamWindow(uint64_t size, size_t block_bytes, FetchRangeFn fetch, QueuePrefetchFn queue,
                            std::atomic<uint64_t>* wait_us)
     : size_(size), block_bytes_(block_bytes), fetch_(std::move(fetch)), queue_(std::move(queue)), wait_us_(wait_us) {}
@@ -468,7 +475,60 @@ class WaitTimer {
 
 // A request that doesn't complete in this long counts as a network error (and is retried).
 constexpr uint32_t kRequestTimeoutMs = 30000;
-constexpr unsigned kMaxAttempts = 4;
+
+// The page is told when requests start retrying and when none is any more
+// (Module.onNetworkTrouble(true / false), on its main thread), so the player sees why the game has
+// paused instead of a frozen picture.
+// clang-format off
+EM_JS(void, bd_network_trouble_js, (int on), {
+  var hook = Module['onNetworkTrouble'];
+  if (typeof hook !== 'function') {
+    return;
+  }
+  try {
+    hook(!!on);
+  } catch (e) {
+    err('onNetworkTrouble threw: ' + e);
+  }
+});
+// clang-format on
+
+std::atomic<int> g_retrying{0};
+
+void TellPage(void* on) {
+  bd_network_trouble_js(static_cast<int>(reinterpret_cast<intptr_t>(on)));
+}
+
+void NotifyNetworkTrouble(bool on) {
+  void* arg = reinterpret_cast<void*>(static_cast<intptr_t>(on ? 1 : 0));
+  if (emscripten_is_main_runtime_thread()) {
+    TellPage(arg);
+    return;
+  }
+  // Queued, not waited for: a game thread mustn't wait on the page.
+  emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), TellPage, arg);
+}
+
+// Counts this request among those retrying while it lives, from its first failure.
+class RetryingRequest {
+ public:
+  void Begin() {
+    if (!counted_) {
+      counted_ = true;
+      if (g_retrying.fetch_add(1) == 0) {
+        NotifyNetworkTrouble(true);
+      }
+    }
+  }
+  ~RetryingRequest() {
+    if (counted_ && g_retrying.fetch_sub(1) == 1) {
+      NotifyNetworkTrouble(false);
+    }
+  }
+
+ private:
+  bool counted_ = false;
+};
 constexpr uint64_t kMaxManifestFetchBytes = 4u << 20;
 
 std::string ResponseHeaders(emscripten_fetch_t* fetch) {
@@ -484,6 +544,8 @@ std::string ResponseHeaders(emscripten_fetch_t* fetch) {
 template <typename Check, typename Take>
 bool FetchWithRetries(const char* method, const std::string& url, const std::string& range, Check check, Take take,
                       bool reload = false) {
+  const double first_try = emscripten_get_now();
+  RetryingRequest retrying;
   for (unsigned attempt = 1;; ++attempt) {
     emscripten_fetch_attr_t attr;
     emscripten_fetch_attr_init(&attr);
@@ -521,13 +583,15 @@ bool FetchWithRetries(const char* method, const std::string& url, const std::str
     if (result.verdict == FetchVerdict::kOk) {
       return true;
     }
-    const bool again = result.verdict == FetchVerdict::kRetry && attempt < kMaxAttempts;
+    const auto elapsed_ms = static_cast<uint64_t>(emscripten_get_now() - first_try);
+    const bool again = result.verdict == FetchVerdict::kRetry && KeepRetrying(attempt, elapsed_ms);
     std::fprintf(stderr, "web files: %s %s (%s) failed: %s (status %u, %llu bytes)%s\n", method, url.c_str(),
                  range.empty() ? "whole" : range.c_str(), result.reason, status, static_cast<unsigned long long>(got),
                  again ? ", retrying" : "");
     if (!again) {
       return false;
     }
+    retrying.Begin();
     std::this_thread::sleep_for(std::chrono::milliseconds(RetryDelayMs(attempt)));
   }
 }
