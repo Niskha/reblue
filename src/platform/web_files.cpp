@@ -10,14 +10,14 @@
 // Emscripten's own fetch backend learns a file's size from the network, and the SDK stats every
 // file under the game folder when it mounts it, so that backend downloaded most of the disc before
 // the game read anything. Here sizes come from a manifest served beside the files (manifest.txt:
-// "<size> [sha256-64k:<root>] <path>" per line), and a read is made by synchronous requests on the
+// "<size> sha256-64k:<root> <path>" per line), and a read is made by synchronous requests on the
 // calling thread: game threads are workers, where synchronous requests are allowed, so nothing
-// waits on the page's main thread and no proxy thread is needed. When the manifest gives a file's
-// root, the file is read as fixed 1 MiB block URLs (<path>?v=<root>&b=<n>, cached by the browser as
-// immutable; runs of up to 8, platform/block_fetch.h, decision 0014), each checked against the
-// file's block list of 64 KiB hashes (platform/block_hashes.h). A file without a root is read by
-// unchecked range requests, so a deployment's manifest should give every file one. The manifest and every response are untrusted: paths are validated,
-// URLs percent-encoded, and a response must hold exactly the bytes asked for.
+// waits on the page's main thread and no proxy thread is needed. Each file is read as fixed 1 MiB
+// block URLs (<path>?v=<root>&b=<n>, cached by the browser as immutable; runs of up to 8,
+// platform/block_fetch.h), each checked against the file's block list of 64 KiB hashes
+// (platform/block_hashes.h); a manifest that leaves out a file's root is refused. The manifest and
+// every response are untrusted: paths are validated, URLs percent-encoded, and a response must hold
+// exactly the bytes asked for.
 #include "platform/web_files.h"
 
 #include <algorithm>
@@ -231,111 +231,8 @@ bool IsRetryableStatus(unsigned status) {
   return status == 0 || status == 408 || status == 429 || (status >= 500 && status <= 599);
 }
 
-bool ParseUnsigned(std::string_view text, uint64_t& value) {
-  if (text.empty()) {
-    return false;
-  }
-  const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
-  return ec == std::errc() && ptr == text.data() + text.size();
-}
-
-char Lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
-
 }  // namespace
 
-std::string_view FindHeader(std::string_view headers, std::string_view name) {
-  size_t start = 0;
-  while (start < headers.size()) {
-    size_t end = headers.find('\n', start);
-    if (end == std::string_view::npos) {
-      end = headers.size();
-    }
-    std::string_view line = headers.substr(start, end - start);
-    start = end + 1;
-    if (!line.empty() && line.back() == '\r') {
-      line.remove_suffix(1);
-    }
-    const size_t colon = line.find(':');
-    if (colon != name.size()) {
-      continue;
-    }
-    bool same = true;
-    for (size_t i = 0; i < name.size() && same; ++i) {
-      same = Lower(line[i]) == Lower(name[i]);
-    }
-    if (!same) {
-      continue;
-    }
-    std::string_view value = line.substr(colon + 1);
-    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
-      value.remove_prefix(1);
-    }
-    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) {
-      value.remove_suffix(1);
-    }
-    return value;
-  }
-  return {};
-}
-
-bool ParseContentRange(std::string_view value, uint64_t& first, uint64_t& last, uint64_t& total) {
-  constexpr std::string_view kUnit = "bytes ";
-  if (value.substr(0, kUnit.size()) != kUnit) {
-    return false;
-  }
-  value.remove_prefix(kUnit.size());
-  const size_t dash = value.find('-');
-  const size_t slash = value.find('/');
-  if (dash == std::string_view::npos || slash == std::string_view::npos || dash > slash) {
-    return false;
-  }
-  if (!ParseUnsigned(value.substr(0, dash), first) || !ParseUnsigned(value.substr(dash + 1, slash - dash - 1), last) ||
-      last < first) {
-    return false;
-  }
-  const std::string_view size = value.substr(slash + 1);
-  if (size == "*") {
-    total = 0;
-    return true;
-  }
-  return ParseUnsigned(size, total) && last < total;
-}
-
-FetchCheck CheckRangeResponse(unsigned status, std::string_view content_range, uint64_t offset, uint64_t length,
-                              uint64_t received, uint64_t file_size) {
-  if (IsRetryableStatus(status)) {
-    return {FetchVerdict::kRetry, "network error or server busy"};
-  }
-  if (length == 0) {
-    return {FetchVerdict::kFail, "empty range"};
-  }
-  if (status == 206) {
-    uint64_t first = 0, last = 0, total = 0;
-    if (!ParseContentRange(content_range, first, last, total)) {
-      return {FetchVerdict::kFail, "206 without a valid Content-Range"};
-    }
-    if (first != offset || last != offset + length - 1) {
-      return {FetchVerdict::kFail, "Content-Range is not the range asked for"};
-    }
-    if (total != 0 && file_size != 0 && total != file_size) {
-      return {FetchVerdict::kFail, "Content-Range size differs from the manifest's"};
-    }
-    if (received != length) {
-      return {FetchVerdict::kFail, "body length differs from the range"};
-    }
-    return {FetchVerdict::kOk, ""};
-  }
-  if (status == 200) {
-    if (file_size == 0 || file_size > kWholeBodyLimitBytes) {
-      return {FetchVerdict::kFail, "server ignored the Range header"};
-    }
-    if (received != file_size || offset + length > received) {
-      return {FetchVerdict::kFail, "whole body differs from the manifest's size"};
-    }
-    return {FetchVerdict::kOk, ""};
-  }
-  return {FetchVerdict::kFail, "unexpected status"};
-}
 
 FetchCheck CheckWholeResponse(unsigned status, uint64_t received, uint64_t max_bytes) {
   if (IsRetryableStatus(status)) {
@@ -531,38 +428,21 @@ class RetryingRequest {
 };
 constexpr uint64_t kMaxManifestFetchBytes = 4u << 20;
 
-std::string ResponseHeaders(emscripten_fetch_t* fetch) {
-  std::string headers(emscripten_fetch_get_response_headers_length(fetch) + 1, '\0');
-  headers.resize(emscripten_fetch_get_response_headers(fetch, headers.data(), headers.size()));
-  return headers;
-}
-
-// One synchronous request on this thread: method, url, optional Range header. check decides about
-// the response, which take() then copies out. reload asks the browser to go to the server rather than
+// One synchronous GET on this thread. check decides about the response, which take() then copies out. reload asks the browser to go to the server rather than
 // its cache, and to replace what its cache holds (Chromium treats a request's "Cache-Control:
 // no-cache" so): for a block that failed its hash, which the cache may keep as immutable.
 template <typename Check, typename Take>
-bool FetchWithRetries(const char* method, const std::string& url, const std::string& range, Check check, Take take,
-                      bool reload = false) {
+bool FetchWithRetries(const std::string& url, Check check, Take take, bool reload = false) {
   const double first_try = emscripten_get_now();
   RetryingRequest retrying;
   for (unsigned attempt = 1;; ++attempt) {
     emscripten_fetch_attr_t attr;
     emscripten_fetch_attr_init(&attr);
-    std::strcpy(attr.requestMethod, method);
+    std::strcpy(attr.requestMethod, "GET");
     attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY | EMSCRIPTEN_FETCH_SYNCHRONOUS;
     attr.timeoutMSecs = kRequestTimeoutMs;
-    const char* headers[5] = {};
-    size_t header = 0;
-    if (!range.empty()) {
-      headers[header++] = "Range";
-      headers[header++] = range.c_str();
-    }
+    const char* headers[] = {"Cache-Control", "no-cache", nullptr};
     if (reload) {
-      headers[header++] = "Cache-Control";
-      headers[header++] = "no-cache";
-    }
-    if (header != 0) {
       attr.requestHeaders = headers;
     }
     emscripten_fetch_t* fetch = emscripten_fetch(&attr, url.c_str());
@@ -585,9 +465,8 @@ bool FetchWithRetries(const char* method, const std::string& url, const std::str
     }
     const auto elapsed_ms = static_cast<uint64_t>(emscripten_get_now() - first_try);
     const bool again = result.verdict == FetchVerdict::kRetry && KeepRetrying(attempt, elapsed_ms);
-    std::fprintf(stderr, "web files: %s %s (%s) failed: %s (status %u, %llu bytes)%s\n", method, url.c_str(),
-                 range.empty() ? "whole" : range.c_str(), result.reason, status, static_cast<unsigned long long>(got),
-                 again ? ", retrying" : "");
+    std::fprintf(stderr, "web files: GET %s failed: %s (status %u, %llu bytes)%s\n", url.c_str(), result.reason, status,
+                 static_cast<unsigned long long>(got), again ? ", retrying" : "");
     if (!again) {
       return false;
     }
@@ -596,28 +475,10 @@ bool FetchWithRetries(const char* method, const std::string& url, const std::str
   }
 }
 
-// Bytes [offset, offset + length) of a file of file_size bytes into out (CheckRangeResponse).
-bool FetchRange(const std::string& url, uint64_t file_size, uint64_t offset, size_t length, uint8_t* out,
-                bool reload = false) {
-  const std::string range = "bytes=" + std::to_string(offset) + "-" + std::to_string(offset + length - 1);
-  return FetchWithRetries(
-      "GET", url, range,
-      [&](emscripten_fetch_t* fetch) {
-        return CheckRangeResponse(fetch->status, FindHeader(ResponseHeaders(fetch), "Content-Range"), offset, length,
-                                  fetch->numBytes, file_size);
-      },
-      [&](emscripten_fetch_t* fetch) {
-        // A 206 holds just the range; a 200 (a small file sent whole) holds the file.
-        const uint64_t start = fetch->status == 206 ? 0 : offset;
-        std::memcpy(out, fetch->data + start, length);
-      },
-      reload);
-}
-
 // The whole of url into whole (CheckWholeResponse); reload as for FetchWithRetries.
 bool FetchWhole(const std::string& url, uint64_t max_bytes, std::vector<uint8_t>& whole, bool reload = false) {
   return FetchWithRetries(
-      "GET", url, "", [&](emscripten_fetch_t* fetch) { return CheckWholeResponse(fetch->status, fetch->numBytes, max_bytes); },
+      url, [&](emscripten_fetch_t* fetch) { return CheckWholeResponse(fetch->status, fetch->numBytes, max_bytes); },
       [&](emscripten_fetch_t* fetch) { whole.assign(fetch->data, fetch->data + fetch->numBytes); }, reload);
 }
 
@@ -625,7 +486,7 @@ bool FetchWhole(const std::string& url, uint64_t max_bytes, std::vector<uint8_t>
 // at its block URL. reload as for FetchWithRetries.
 bool FetchBlockRun(const std::string& versioned_url, const BlockRun& run, size_t length, uint8_t* out, bool reload) {
   return FetchWithRetries(
-      "GET", BlockRunUrl(versioned_url, run.first, run.count), "",
+      BlockRunUrl(versioned_url, run.first, run.count),
       [&](emscripten_fetch_t* fetch) -> FetchCheck {
         const FetchCheck whole = CheckWholeResponse(fetch->status, fetch->numBytes, length);
         if (whole.verdict == FetchVerdict::kOk && fetch->numBytes != length) {
@@ -645,44 +506,16 @@ BlockCache& SharedBlockCache() {
 }
 std::atomic<uint64_t> g_next_file_id{1};
 
-// Whether the server answers range requests for url, a file of size bytes, as a 206 for its first
-// byte with that size: asked with HEAD, so a server that ignores Range sends no body either.
-bool ProbeRanges(const std::string& url, uint64_t size) {
-  return FetchWithRetries(
-      "HEAD", url, "bytes=0-0",
-      [&](emscripten_fetch_t* fetch) -> FetchCheck {
-        if (IsRetryableStatus(fetch->status)) {
-          return {FetchVerdict::kRetry, "network error or server busy"};
-        }
-        uint64_t first = 0, last = 0, total = 0;
-        if (fetch->status != 206 ||
-            !ParseContentRange(FindHeader(ResponseHeaders(fetch), "Content-Range"), first, last, total) ||
-            first != 0 || last != 0) {
-          return {FetchVerdict::kFail, "the server does not answer range requests"};
-        }
-        if (total != size) {
-          return {FetchVerdict::kFail, "the server's size differs from the manifest's"};
-        }
-        return {FetchVerdict::kOk, ""};
-      },
-      [](emscripten_fetch_t*) {});
-}
-
-// Where a file's bytes come from: range requests; or, when the manifest gives the file's root, its
-// 1 MiB blocks at URLs of their own (platform/block_fetch.h), checked against its block list
-// (platform/block_hashes.h), which the first read fetches. Blocks are cached in memory, except a
+// Where a file's bytes come from: its 1 MiB blocks at URLs of their own (platform/block_fetch.h),
+// checked against its block list (platform/block_hashes.h), which the first read fetches. Blocks are cached in memory, except a
 // stream's, which are read once. Thread-safe: a stream's reader and the prefetch thread share one.
 class GameFileSource {
  public:
-  GameFileSource(std::string url, std::string list_url, uint64_t size, bool has_root, Digest root, bool stream)
-      : url_(std::move(url)), list_url_(std::move(list_url)), size_(size), has_root_(has_root), root_(root),
-        stream_(stream) {}
+  GameFileSource(std::string url, std::string list_url, uint64_t size, Digest root, bool stream)
+      : url_(std::move(url)), list_url_(std::move(list_url)), size_(size), root_(root), stream_(stream) {}
 
   // Bytes [offset, offset + length) into out, inside the file; false on failure.
   bool Read(uint64_t offset, size_t length, uint8_t* out) {
-    if (!has_root_) {
-      return FetchRange(url_, size_, offset, length, out);
-    }
     const BlockHashes* hashes = Hashes();
     if (hashes == nullptr) {
       return false;
@@ -761,7 +594,6 @@ class GameFileSource {
   const std::string url_;
   const std::string list_url_;
   const uint64_t size_;
-  const bool has_root_;
   const Digest root_;
   const bool stream_;  // read once: its blocks aren't cached
   const uint64_t id_ = g_next_file_id.fetch_add(1, std::memory_order_relaxed);
@@ -910,17 +742,15 @@ class RangeBackend : public wasmfs::Backend {
     }
     const ManifestEntry& entry = it->second;
     Digest root{};
-    const bool has_root = !entry.root.empty();
-    if (has_root && !ParseHexDigest(entry.root, root)) {
-      return nullptr;  // ParseManifest checked it already
+    if (!ParseHexDigest(entry.root, root)) {
+      return nullptr;  // MountGameFiles refused a manifest without every root
     }
     bool stream = false;
     for (const std::string& prefix : stream_prefixes_) {
       stream = stream || path.compare(1, prefix.size(), prefix) == 0;
     }
     auto source = std::make_shared<GameFileSource>(GameFileUrl(base_url_, path, entry.root),
-                                                   has_root ? BlockListUrl(base_url_, path, entry.root) : "",
-                                                   entry.size, has_root, root, stream);
+                                                   BlockListUrl(base_url_, path, entry.root), entry.size, root, stream);
     if (stream) {
       return std::make_shared<StreamFile>(mode, this, std::move(source));
     }
@@ -972,16 +802,13 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
     std::fprintf(stderr, "web files: manifest: %s\n", error.empty() ? "no files listed" : error.c_str());
     return false;
   }
-  // Files without a root are read with range requests, so a server without them is refused here, on
-  // the largest such file, rather than sending whole files later. Hashed files are read by block URLs.
-  const ManifestEntry* largest = nullptr;
+  // Every file is read as checked blocks, so every file needs its root: a deployment's manifest gives
+  // them all (scripts/make-r2-layout.py, scripts/serve-local.py).
   for (const ManifestEntry& entry : entries) {
-    if (entry.root.empty() && (largest == nullptr || entry.size > largest->size)) {
-      largest = &entry;
+    if (entry.root.empty()) {
+      std::fprintf(stderr, "web files: manifest: %s has no root (sha256-64k:...)\n", entry.path.c_str());
+      return false;
     }
-  }
-  if (largest != nullptr && largest->size > 0 && !ProbeRanges(GameFileUrl(base, "/" + largest->path, ""), largest->size)) {
-    return false;
   }
   std::unordered_map<std::string, ManifestEntry> files;
   for (const ManifestEntry& entry : entries) {

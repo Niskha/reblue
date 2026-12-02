@@ -51,14 +51,6 @@ std::string BlockRunUrl(std::string_view versioned_url, uint64_t first, uint64_t
 // The URL of a game file's block list (platform/block_hashes.h): "?blocks=<root>" in place of "?v=".
 std::string BlockListUrl(std::string_view base_url, std::string_view path, std::string_view root);
 
-// The value of a header in a block of "Name: value" lines (CRLF or LF), the name matched without
-// regard to case, or an empty view.
-std::string_view FindHeader(std::string_view headers, std::string_view name);
-
-// "bytes FIRST-LAST/TOTAL", TOTAL being "*" (0 here) when unknown. False for anything else, a
-// range that ends before it starts, or numbers that don't fit.
-bool ParseContentRange(std::string_view value, uint64_t& first, uint64_t& last, uint64_t& total);
-
 // What to do with a response: use it, ask again (a network error, 408, 429, 5xx), or give up.
 enum class FetchVerdict { kOk, kRetry, kFail };
 
@@ -66,16 +58,6 @@ struct FetchCheck {
   FetchVerdict verdict = FetchVerdict::kFail;
   const char* reason = "";
 };
-
-// Responses at most this big may come whole (200) for a ranged request: a server that ignores Range
-// on anything larger is refused rather than loaded into the heap.
-inline constexpr uint64_t kWholeBodyLimitBytes = 1u << 20;
-
-// A ranged GET of [offset, offset + length) of a file of file_size bytes (0 when not known): a 206
-// whose Content-Range is exactly that range, with exactly length bytes and the file's size if it
-// gives one, or a 200 of a whole file of at most kWholeBodyLimitBytes that holds the range.
-FetchCheck CheckRangeResponse(unsigned status, std::string_view content_range, uint64_t offset, uint64_t length,
-                              uint64_t received, uint64_t file_size);
 
 // A whole GET (the manifest): a 200 of at most max_bytes.
 FetchCheck CheckWholeResponse(unsigned status, uint64_t received, uint64_t max_bytes);
@@ -143,9 +125,9 @@ class StreamWindow {
 
 #if defined(__EMSCRIPTEN__)
 // Mounts base_url's files, as base_url/manifest.txt lists them, at mount_point. Sizes come from the
-// manifest; a read is made by synchronous requests on the calling thread (1 MiB block URLs for a
-// file with a root in the manifest, a range request otherwise), which must not be the page's main
-// thread (synchronous requests are allowed on workers only). Files under stream_prefixes
+// manifest, which must give every file's root; a read is made by synchronous requests for 1 MiB
+// block URLs on the calling thread, which must not be the page's main thread (synchronous requests
+// are allowed on workers only). Files under stream_prefixes
 // ("movie/") are streams: read ahead a block at a time in the background, and never kept.
 bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<std::string> stream_prefixes);
 
