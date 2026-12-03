@@ -33,66 +33,74 @@ constexpr OwnerMask kInEvent = LiveIn(O::Event);
 // Back. In a browser Esc can't always reach the game: it lets go of a locked pointer, and leaves
 // fullscreen in a browser without Keyboard Lock (Firefox); Backspace does neither.
 //
-// A, the same key everywhere: a prompt shows an action's first key (glyph_set.cpp, BoundChord), and
-// with Space first for confirm and Enter for interact the field said "Enter" to talk and the next
-// line "Space" to go on. Enter is first for both, Space and the left button still confirm, and
-// menus' Start moves to M, START everywhere else, so Enter is A alone.
+// Browser builds default to a layout for a hand on WASD and a hand on the mouse, one key per pad
+// button wherever it acts, and as few keys a browser keeps for itself as can be (BD_KEYS gives the
+// browser's, then the native ones):
+//   A  E or the left button: talk, inspect, the next line, confirm. A prompt shows an action's first
+//      key (glyph_set.cpp, BoundChord), so every A prompt says E; Space and Enter confirm too.
+//   B  Esc, Backspace or the right button: back. Esc doesn't always reach a browser game: it lets go
+//      of a locked pointer, and leaves fullscreen in a browser without Keyboard Lock (Firefox).
+//   X  Space: the dash attack (the right button too, where Back isn't live).
+//   Y  Tab: the camp menu, in and out.
+//   LB, RB  Q and R: the previous and next page or leader, the two field skills, the map's zoom.
+//   LT, RT  Z (or the middle button) and F: reset the camera, the field menu; first and last item.
+//   START  M: the map, skipping a scene. Menus' Start moved off Enter for it.
+//   Menus move with WASD as well as the arrows (the arrows turn the camera in the field). C, I and O
+//   are kept free for the class and item pages and the settings. The title's voice language takes
+//   no key (a pad's X only): it is a row of Config's Gameplay page, and rarely changed.
+//   Holding A skips a cutscene as START does (engine/input/input_hints.cpp).
 #if defined(__EMSCRIPTEN__)
-constexpr const char *kCancelKeys = "Escape,Backspace,RMB,PadB";
-constexpr const char *kConfirmKeys = "Return,Space,LMB,PadA";
-constexpr const char *kMenuStartKeys = "M,PadStart";
+#define BD_KEYS(browser, native) browser
 #else
-constexpr const char *kCancelKeys = "Escape,RMB,PadB";
-constexpr const char *kConfirmKeys = "Space,LMB,PadA";
-constexpr const char *kMenuStartKeys = "Return,PadStart";
+#define BD_KEYS(browser, native) native
 #endif
 
 constexpr ActionDesc kDescs[kActionCount] = {
     {"confirm", "settings.action.confirm", ActionContext::General,
      kInConfirm,
-     ActionKind::Mapped, 0, -1, AxisPair::None, kConfirmKeys},
+     ActionKind::Mapped, 0, -1, AxisPair::None, BD_KEYS("E,LMB,Space,Return,PadA", "Space,LMB,PadA")},
     {"cancel", "settings.action.cancel", ActionContext::General,
      kInCancel,
-     ActionKind::Mapped, 1, -1, AxisPair::None, kCancelKeys},
+     ActionKind::Mapped, 1, -1, AxisPair::None, BD_KEYS("Escape,Backspace,RMB,PadB", "Escape,RMB,PadB")},
     {"nav_up", "settings.action.nav_up", ActionContext::General,
      kInSelect,
-     ActionKind::Mapped, 10, -1, AxisPair::None, "Up,PadDUp,LStickUp"},
+     ActionKind::Mapped, 10, -1, AxisPair::None, BD_KEYS("W,Up,PadDUp,LStickUp", "Up,PadDUp,LStickUp")},
     {"nav_down", "settings.action.nav_down", ActionContext::General,
      kInSelect,
      ActionKind::Mapped, 11, -1, AxisPair::None,
-     "Down,PadDDown,LStickDown"},
+     BD_KEYS("S,Down,PadDDown,LStickDown", "Down,PadDDown,LStickDown")},
     {"nav_left", "settings.action.nav_left", ActionContext::General,
      kInSelect,
      ActionKind::Mapped, 12, -1, AxisPair::None,
-     "Left,PadDLeft,LStickLeft"},
+     BD_KEYS("A,Left,PadDLeft,LStickLeft", "Left,PadDLeft,LStickLeft")},
     {"nav_right", "settings.action.nav_right", ActionContext::General,
      kInSelect,
      ActionKind::Mapped, 13, -1, AxisPair::None,
-     "Right,PadDRight,LStickRight"},
+     BD_KEYS("D,Right,PadDRight,LStickRight", "Right,PadDRight,LStickRight")},
     {"next_page", "settings.action.next_page", ActionContext::General,
-     kInMenus, ActionKind::Mapped, -1, 15, AxisPair::None, "Q,PadRB"},
+     kInMenus, ActionKind::Mapped, -1, 15, AxisPair::None, BD_KEYS("R,PadRB", "Q,PadRB")},
     {"prev_page", "settings.action.prev_page", ActionContext::General,
-     kInMenus, ActionKind::Mapped, -1, 14, AxisPair::None, "E,PadLB"},
+     kInMenus, ActionKind::Mapped, -1, 14, AxisPair::None, BD_KEYS("Q,PadLB", "E,PadLB")},
     {"first_item", "settings.action.first_item", ActionContext::General,
      kInMenus, ActionKind::Mapped, -1, 12, AxisPair::None, "Z,Home,PadLT"},
     {"last_item", "settings.action.last_item", ActionContext::General,
      kInMenus, ActionKind::Mapped, -1, 13, AxisPair::None, "F,End,PadRT"},
     {"start", "settings.action.start", ActionContext::General, kInMenu,
-     ActionKind::Mapped, -1, 4, AxisPair::None, kMenuStartKeys},
+     ActionKind::Mapped, -1, 4, AxisPair::None, BD_KEYS("M,PadStart", "Return,PadStart")},
     {"next_leader", "settings.action.next_leader", ActionContext::CampMenu,
-     kInCampTop, ActionKind::Mapped, -1, 15, AxisPair::None, "Q,PadRB"},
+     kInCampTop, ActionKind::Mapped, -1, 15, AxisPair::None, BD_KEYS("R,PadRB", "Q,PadRB")},
     {"prev_leader", "settings.action.prev_leader", ActionContext::CampMenu,
-     kInCampTop, ActionKind::Mapped, -1, 14, AxisPair::None, "E,PadLB"},
+     kInCampTop, ActionKind::Mapped, -1, 14, AxisPair::None, BD_KEYS("Q,PadLB", "E,PadLB")},
     {"quit_menu", "settings.action.quit_menu", ActionContext::CampMenu,
-     kInCampTop, ActionKind::Mapped, -1, 5, AxisPair::None, "Tab,PadBack"},
+     kInCampTop, ActionKind::Mapped, -1, 5, AxisPair::None, BD_KEYS("End,PadBack", "Tab,PadBack")},
 
     {"interact", "settings.pad.interact", ActionContext::Field, kInField,
-     ActionKind::Mapped, 4, -1, AxisPair::None, "Return,LMB,PadA"},
+     ActionKind::Mapped, 4, -1, AxisPair::None, BD_KEYS("E,LMB,Return,PadA", "Return,LMB,PadA")},
     {"attack", "settings.pad.dash_attack", ActionContext::Field, kInField,
      ActionKind::Mapped, 5, -1, AxisPair::None, "Space,RMB,PadX"},
     {"main_menu", "settings.action.camp_menu", ActionContext::Field,
      LiveIn(O::Field, O::CampTop, O::Menu), ActionKind::Mapped, 2, -1,
-     AxisPair::None, "C,PadY"},
+     AxisPair::None, BD_KEYS("Tab,PadY", "C,PadY")},
     {"field_menu", "settings.pad.field_menu", ActionContext::Field,
      LiveIn(O::Field, O::Encounter), ActionKind::Mapped, 3, -1, AxisPair::None,
      "F,PadRT"},
@@ -100,11 +108,11 @@ constexpr ActionDesc kDescs[kActionCount] = {
      LiveIn(O::Field, O::Map), ActionKind::Mapped, 6, -1, AxisPair::None,
      "M,PadStart"},
     {"field_skill_1", "settings.pad.field_skill_1", ActionContext::Field,
-     kInField, ActionKind::Mapped, 7, -1, AxisPair::None, "Q,PadRB"},
+     kInField, ActionKind::Mapped, 7, -1, AxisPair::None, BD_KEYS("R,PadRB", "Q,PadRB")},
     {"field_skill_2", "settings.pad.field_skill_2", ActionContext::Field,
-     kInField, ActionKind::Mapped, 8, -1, AxisPair::None, "E,PadLB"},
+     kInField, ActionKind::Mapped, 8, -1, AxisPair::None, BD_KEYS("Q,PadLB", "E,PadLB")},
     {"reset_camera", "settings.pad.reset_camera", ActionContext::Field,
-     kInField, ActionKind::Mapped, 9, -1, AxisPair::None, "Z,PadLT"},
+     kInField, ActionKind::Mapped, 9, -1, AxisPair::None, BD_KEYS("Z,MMB,PadLT", "Z,PadLT")},
     {"move", "settings.pad.move", ActionContext::Field, kInMoving,
      ActionKind::Mapped, -1, -1, AxisPair::Left, "W,S,A,D,LStick"},
     {"view", "settings.action.look", ActionContext::Field, kInLooking,
@@ -112,19 +120,19 @@ constexpr ActionDesc kDescs[kActionCount] = {
 
     {"switch_side", "settings.action.switch_side", ActionContext::Battle,
      LiveIn(O::BattleTarget), ActionKind::Mapped, -1, 11, AxisPair::None,
-     "C,PadY"},
+     BD_KEYS("Tab,PadY", "C,PadY")},
     {"show_status", "settings.action.show_status", ActionContext::Battle,
      LiveIn(O::Battle, O::BattleTarget), ActionKind::Mapped, -1, 14,
-     AxisPair::None, "E,PadLB"},
+     AxisPair::None, BD_KEYS("Q,PadLB", "E,PadLB")},
 
     {"zoom", "settings.action.zoom", ActionContext::MapMenu, kInMap,
-     ActionKind::Mapped, -1, 14, AxisPair::None, "E,WheelDown,PadLB"},
+     ActionKind::Mapped, -1, 14, AxisPair::None, BD_KEYS("Q,WheelDown,PadLB", "E,WheelDown,PadLB")},
     {"area_map", "settings.action.area_map", ActionContext::MapMenu, kInMap,
      ActionKind::Host, -1, -1, AxisPair::None, "F,PadRT"},
     {"zoom_out", "settings.action.zoom_out", ActionContext::MapMenu, kInMap,
-     ActionKind::Host, -1, -1, AxisPair::None, "E,WheelDown,PadLB"},
+     ActionKind::Host, -1, -1, AxisPair::None, BD_KEYS("Q,WheelDown,PadLB", "E,WheelDown,PadLB")},
     {"zoom_in", "settings.action.zoom_in", ActionContext::MapMenu, kInMap,
-     ActionKind::Host, -1, -1, AxisPair::None, "Q,WheelUp,PadRB"},
+     ActionKind::Host, -1, -1, AxisPair::None, BD_KEYS("R,WheelUp,PadRB", "Q,WheelUp,PadRB")},
 
     {"skip_scene", "settings.action.skip_scene", ActionContext::Misc,
      kInEvent, ActionKind::Mapped, -1, 4, AxisPair::None,
@@ -140,7 +148,7 @@ constexpr ActionDesc kDescs[kActionCount] = {
     {"qte_action_2", "settings.action.qte_action_2", ActionContext::Misc,
      kInMinigame, ActionKind::Mapped, -1, 11, AxisPair::None, "C,PadY", true},
     {"voice_language", "settings.action.voice_language", ActionContext::Misc,
-     kInMenu, ActionKind::Mapped, -1, 10, AxisPair::None, "Tab,PadX"},
+     kInMenu, ActionKind::Mapped, -1, 10, AxisPair::None, BD_KEYS("PadX", "Tab,PadX")},
 
     {"clear_binding", "settings.action.clear_binding", ActionContext::Config,
      kInConfigBinds, ActionKind::Host, -1, -1, AxisPair::None, "Delete,PadX"},
@@ -171,7 +179,7 @@ constexpr ActionDesc kDescs[kActionCount] = {
     {"pause", "settings.action.pause", ActionContext::Misc, kInEvent,
      ActionKind::Dispatched, -1, -1, AxisPair::None, "P,PadX"},
     {"overlay", "settings.action.overlay", ActionContext::System, kAllOwners,
-     ActionKind::Dispatched, -1, -1, AxisPair::None, "F3"},
+     ActionKind::Dispatched, -1, -1, AxisPair::None, BD_KEYS("F2", "F3")},
     {"mindows", "settings.action.mindows", ActionContext::System, kAllOwners,
      ActionKind::Dispatched, -1, -1, AxisPair::None, "Slash,Ctrl+Alt+M"},
 };
@@ -251,11 +259,19 @@ struct SharedPair {
 
 constexpr SharedPair kSharedByDesign[] = {
     {Action::Zoom, Action::ZoomOut},
+#if defined(__EMSCRIPTEN__)
+    // Menus move with WASD in browser builds, and minigames have both live: W is up on the pad and
+    // on the stick at once there, which the game reads as the one direction it is.
+    {Action::NavUp, Action::Move},
+    {Action::NavDown, Action::Move},
+    {Action::NavLeft, Action::Move},
+    {Action::NavRight, Action::Move},
+#endif
 };
 
 constexpr std::span<const SharedPair> kMayShare = {};
 
-constexpr size_t kMaxShares = 2;
+constexpr size_t kMaxShares = 4;  // Move shares with the four menu directions in browser builds
 
 struct ShareTable {
   std::string_view names[kActionCount][kMaxShares] = {};

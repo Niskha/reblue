@@ -14,6 +14,8 @@
 
 #include <rex/types.h>
 
+#include "engine/input/binding_registry.h"
+
 namespace bd::engine {
 
 enum class Action : int;
@@ -41,6 +43,9 @@ enum class RowUi : int {
 enum class SettingAction { None, Keybinds, ReportProblem, QuitGame };
 
 std::string SettingsPageLabel(SettingsPage page);
+
+// A bound key as its keycap reads ("Esc", "Bksp", "E"), as the binding page shows it.
+std::string KeyLegend(const engine::Source &source);
 
 // Rows this disc actually has. A row the locale drops (Text Size outside
 // JP/KR/TW/CN, Ruby outside JP) is absent from the count and from every index

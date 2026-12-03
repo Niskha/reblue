@@ -226,6 +226,14 @@ public:
   // the profile's settings file before the game starts (platform/web_page.h).
   REX_SETTING(bool, telemetry, true,
               "Browser: send anonymous debug information (the game's log, errors and performance).");
+  // Browser builds: the page shows the keys for what can be done now in the screen's bottom-right
+  // corner (engine/input/input_hints.h); off hides them. The site's settings page writes it too.
+  REX_SETTING(bool, input_hints, true,
+              "Browser: show the keys for what can be done now in the screen's bottom-right corner.");
+  // Browser builds: holding A (E, the left button) skips a cutscene; this lets the same hold skip
+  // a prerendered movie as well (engine/input/input_hints.cpp).
+  REX_SETTING(bool, skip_movies, true,
+              "Browser: holding A (E or the left button) skips a movie as it skips a cutscene.");
   REX_SETTING(bool, disable_tutorials, false,
               "Skip the tutorial pages. The story letters, the warp map and "
               "the loading animation still play.");

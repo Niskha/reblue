@@ -337,26 +337,37 @@ rex::Result<void> ReblueApp::OnConfigure(rex::SettingsRegistry &settings) {
     const char *setting;
     const char *value;
   };
+  // Browser builds take the layout of the binding layer's own browser defaults (engine/input/
+  // actions.cpp: E or the left button is A, Tab is Y, Q and R the shoulders), so a key means the
+  // same button whichever layer reads it.
   constexpr BindDefault kBindDefaults[] = {
-      {"hid.keybind_a", "LMB,Ctrl+Space"},
 #if defined(__EMSCRIPTEN__)
-      {"hid.keybind_b", "RMB,Escape,Backspace"},  // Esc can't always reach a browser game (actions.cpp)
+      {"hid.keybind_a", "E,LMB"},
+      {"hid.keybind_b", "RMB,Escape,Backspace"},
+      {"hid.keybind_x", "Space"},
+      {"hid.keybind_y", "Tab"},
+      {"hid.keybind_left_trigger", "Z,MMB"},
+      {"hid.keybind_right_trigger", "F"},
+      {"hid.keybind_left_shoulder", "Q"},
+      {"hid.keybind_right_shoulder", "R"},
+      {"hid.keybind_back", "End"},
 #else
+      {"hid.keybind_a", "LMB,Ctrl+Space"},
       {"hid.keybind_b", "RMB,Escape"},
-#endif
       {"hid.keybind_x", "Space"},
       {"hid.keybind_y", "C"},
       {"hid.keybind_left_trigger", "Z"},
       {"hid.keybind_right_trigger", "F"},
       {"hid.keybind_left_shoulder", "E"},
+      {"hid.keybind_right_shoulder", "Q"},
+      {"hid.keybind_back", "Tab"},
+#endif
       {"hid.keybind_lstick_up", "W"},
       {"hid.keybind_lstick_down", "S"},
       {"hid.keybind_lstick_left", "A"},
       {"hid.keybind_lstick_right", "D"},
-      {"hid.keybind_right_shoulder", "Q"},
       {"hid.keybind_lstick_press", "K"},
       {"hid.keybind_rstick_press", "L"},
-      {"hid.keybind_back", "Tab"},
       {"hid.keybind_start", "M"},
   };
   for (const auto &bind : kBindDefaults)

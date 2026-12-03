@@ -702,6 +702,8 @@ bool ClearOverlayBind(const BindEntry &entry) {
 
 } // namespace
 
+std::string KeyLegend(const engine::Source &source) { return KeyDisplay(SourceText(&source)); }
+
 std::string SettingsPageLabel(SettingsPage page) {
   return Localized(Table(page).label);
 }
