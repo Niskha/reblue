@@ -30,13 +30,21 @@ constexpr OwnerMask kInSelect =
     kInCancel & ~LiveIn(O::MessWin, O::Battle, O::Map);
 constexpr OwnerMask kInEvent = LiveIn(O::Event);
 
+// Back. In a browser Esc can't always reach the game: it lets go of a locked pointer, and leaves
+// fullscreen in a browser without Keyboard Lock (Firefox); Backspace does neither.
+#if defined(__EMSCRIPTEN__)
+constexpr const char *kCancelKeys = "Escape,Backspace,RMB,PadB";
+#else
+constexpr const char *kCancelKeys = "Escape,RMB,PadB";
+#endif
+
 constexpr ActionDesc kDescs[kActionCount] = {
     {"confirm", "settings.action.confirm", ActionContext::General,
      kInConfirm,
      ActionKind::Mapped, 0, -1, AxisPair::None, "Space,LMB,PadA"},
     {"cancel", "settings.action.cancel", ActionContext::General,
      kInCancel,
-     ActionKind::Mapped, 1, -1, AxisPair::None, "Escape,RMB,PadB"},
+     ActionKind::Mapped, 1, -1, AxisPair::None, kCancelKeys},
     {"nav_up", "settings.action.nav_up", ActionContext::General,
      kInSelect,
      ActionKind::Mapped, 10, -1, AxisPair::None, "Up,PadDUp,LStickUp"},

@@ -53,7 +53,9 @@ bool VoiceLanguageHidden() { return engine::Language().VoiceCount() < 2; }
 // In a browser the page owns the window (the canvas fills it, and the page's
 // Fullscreen button takes it fullscreen), the browser paces frames to the
 // display, and the site updates the game itself, so these rows have nothing to
-// drive there.
+// drive there. Developer Mode is hidden too: it boots every start into the
+// debug menu, a developer tool a player can't easily leave in a browser
+// (DropBrowserDevmode in reblue_app.cpp).
 bool HiddenInBrowser() {
 #if defined(__EMSCRIPTEN__)
   return true;
@@ -577,7 +579,8 @@ constexpr SettingRow kGameplaySettings[] = {
      .binding = CvarRow<BdSetting<&cvars::Table::devmode>>(),
      .options = kOnOff,
      .count = OptCount(kOnOff),
-     .restart = true},
+     .restart = true,
+     .hidden = HiddenInBrowser},
 };
 
 constexpr SettingRow kDisplaySettings[] = {

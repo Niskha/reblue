@@ -186,6 +186,29 @@ rex::platform::CrashReporterOptions ReblueApp::GetCrashOptions() {
 // Runs once every provider is connected and the config file, the environment
 // and the command line are applied, so every setting reads its final value
 // here.
+namespace {
+
+// A browser build has no Developer Mode row (settings_rows.cpp): devmode boots
+// every start into the debug menu, which a player can't easily leave there. A
+// devmode saved in the player's config before the row was hidden is dropped
+// each start, so the game starts at its title again; the config loses it the
+// next time it is written. --bd.devmode on the page's command line (local
+// testing) still turns it on.
+void DropBrowserDevmode() {
+#if defined(__EMSCRIPTEN__)
+  auto &devmode = bd::cvars::Get().devmode;
+  if (devmode.GetLayer() != rex::SettingLayer::kFile || !devmode.Get())
+    return;
+  if (auto reset = devmode.Reset(); !reset) {
+    REXBD_WARN("{}", reset.error().message);
+    return;
+  }
+  REXBD_INFO("developer mode from the config ignored: a browser build has none");
+#endif
+}
+
+} // namespace
+
 rex::Result<void> ReblueApp::OnInit() {
   if (HeadlessSetupRequested())
     return rex::Ok();
@@ -196,6 +219,7 @@ rex::Result<void> ReblueApp::OnInit() {
   bd::engine::Bindings::Get().Init(GetInput());
   bd::engine::Bindings::Get().Register();
   bd::SettingsMigration::Apply();
+  DropBrowserDevmode();
   bd::engine::Bindings::Get().ReportParseErrors();
   bd::engine::GameOptions::Get().Init();
 
@@ -313,7 +337,11 @@ rex::Result<void> ReblueApp::OnConfigure(rex::SettingsRegistry &settings) {
   };
   constexpr BindDefault kBindDefaults[] = {
       {"hid.keybind_a", "LMB,Ctrl+Space"},
+#if defined(__EMSCRIPTEN__)
+      {"hid.keybind_b", "RMB,Escape,Backspace"},  // Esc can't always reach a browser game (actions.cpp)
+#else
       {"hid.keybind_b", "RMB,Escape"},
+#endif
       {"hid.keybind_x", "Space"},
       {"hid.keybind_y", "C"},
       {"hid.keybind_left_trigger", "Z"},
