@@ -10,6 +10,8 @@
  */
 #pragma once
 
+#include <cstdint>
+
 namespace bd::platform::web {
 
 // Whether there is a page to talk to (a browser build).
@@ -34,6 +36,14 @@ void TelemetryChanged(bool on);
 // says; 0 where there is no page. A browser paces nothing for the game, so its "Display rate" frame
 // limit uses this (gpu/present.cpp).
 int DisplayRate();
+
+// The display's refreshes so far, as the page counts them (Module._bd_web_vsync, from its animation
+// frames: a browser shows the canvas once per refresh), 0 where there is no page or until it counts.
+// gpu/present.cpp paces frames to them.
+uint64_t VsyncCount();
+// Of those, the refreshes that showed no new frame of the game's (the page saw none drawn since the
+// refresh before), for the pacing to tell a frame that reached the screen late.
+uint64_t VsyncStale();
 
 // Tells the page, the first time only, that the game has shown a frame (Module.reblueGameShown): its
 // loading screen comes down. Cheap enough to call on every frame.

@@ -84,10 +84,22 @@ struct ConstantShadow {
   bool valid = false;
 };
 
+// The VS or PS block last uploaded on this command list, as uploaded. Half the VS uploads and three
+// quarters of the PS ones repeat the block before byte for byte (the engine sets registers to what
+// they hold), and in a browser every upload is bytes copied twice more and written to the GPU on the
+// page's thread: a repeat keeps the bound block instead (Fresco Villa, 2026-12-03).
+struct BoundBlock {
+  alignas(16) u8 bytes[kConstantBlockBytes];
+  bool bound = false;
+};
+
 struct UploadState {
   FrameUpload frames[kNumFrames];
   ConstantShadow vsShadow;
   ConstantShadow psShadow;
+  BoundBlock vsBound;
+  BoundBlock psBound;
+  alignas(16) u8 psBlock[kConstantBlockBytes];
   u32 cursor = 0;
   SharedConstants shared{};
   SharedConstants lastUploaded{};
@@ -229,6 +241,8 @@ bool TryInit() {
   for (auto &slot : s.samplerSlots)
     slot.valid = false;
   s.sharedBound = false;
+  s.vsBound.bound = false;
+  s.psBound.bound = false;
   RecomputeShadowPcfScale(s);
   s.ready = true;
   return true;
@@ -245,7 +259,12 @@ void ResetFrame(u32 slot) {
   RecomputeShadowPcfScale(s);
 }
 
-void InvalidateSharedBinding() { upload_state().sharedBound = false; }
+void InvalidateSharedBinding() {
+  auto &s = upload_state();
+  s.sharedBound = false;
+  s.vsBound.bound = false;
+  s.psBound.bound = false;
+}
 
 const SharedConstants &CurrentSharedConstants() { return upload_state().shared; }
 
@@ -297,10 +316,15 @@ ConstantAllocation UploadVertexShaderConstants(u32 device_guest, u64 groups) {
     return {};
   RefreshShadow(s.vsShadow,
                 device_guest + offsetof(D3DDevice, vsFloatConstants), groups);
+  if (s.vsBound.bound &&
+      std::memcmp(s.vsBound.bytes, s.vsShadow.bytes, kConstantBlockBytes) == 0)
+    return {};
   auto alloc = Allocate(s, kConstantBlockBytes, kCBVAlignment);
   if (!alloc.memory)
     return {};
   std::memcpy(alloc.memory, s.vsShadow.bytes, kConstantBlockBytes);
+  std::memcpy(s.vsBound.bytes, s.vsShadow.bytes, kConstantBlockBytes);
+  s.vsBound.bound = true;
   return alloc;
 }
 
@@ -311,11 +335,18 @@ ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups) {
     return {};
   RefreshShadow(s.psShadow,
                 device_guest + offsetof(D3DDevice, psFloatConstants), groups);
+  // Built in host memory (the pin edits it), then compared as it would be uploaded.
+  std::memcpy(s.psBlock, s.psShadow.bytes, kConstantBlockBytes);
+  PinScreenUVScaleReg(s.psBlock);
+  if (s.psBound.bound &&
+      std::memcmp(s.psBound.bytes, s.psBlock, kConstantBlockBytes) == 0)
+    return {};
   auto alloc = Allocate(s, kConstantBlockBytes, kCBVAlignment);
   if (!alloc.memory)
     return {};
-  std::memcpy(alloc.memory, s.psShadow.bytes, kConstantBlockBytes);
-  PinScreenUVScaleReg(alloc.memory);
+  std::memcpy(alloc.memory, s.psBlock, kConstantBlockBytes);
+  std::memcpy(s.psBound.bytes, s.psBlock, kConstantBlockBytes);
+  s.psBound.bound = true;
   return alloc;
 }
 

@@ -84,7 +84,9 @@ void ResetFrame(u32 slot);
 
 // Uploads VS/PS float constants from guest device+0x700 / device+0x1700. Only
 // the 4-register groups set in 'groups' are swapped again from the guest, so
-// every write the engine makes has to reach its pending mask.
+// every write the engine makes has to reach its pending mask. size == 0 means
+// byte-identical to the block already bound on this command list (or no
+// memory): the caller skips the rebind.
 ConstantAllocation UploadVertexShaderConstants(u32 device_guest, u64 groups);
 ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups);
 
@@ -98,8 +100,8 @@ ConstantAllocation UploadSharedConstants(u32 device_guest);
 // samplers its fetch slots name).
 const SharedConstants &CurrentSharedConstants();
 
-// Root bindings do not survive begin(), so this drops the 'shared CB still
-// bound' reuse gate. Call on every command list reset.
+// Root bindings do not survive begin(), so this drops the 'still bound' reuse
+// gates of the shared, VS and PS blocks. Call on every command list reset.
 void InvalidateSharedBinding();
 
 // Into host memory, for data adjusted before it is uploaded. Adjusting the

@@ -11,6 +11,7 @@
  */
 #include "gpu/frame.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -32,6 +33,7 @@
 #include "gpu/constant_buffers.h"
 #include "gpu/frame_gpu_timer.h"
 #include "gpu/output.h"
+#include "gpu/vsync_pacer.h"
 #include "core/cvar_table.h"
 #include "gpu/settings.h"
 #include "platform/platform.h"
@@ -49,14 +51,67 @@ void ApplyVsync(VideoState &s) {
 
 constexpr i32 kIdleFPS = 30;
 
+#if defined(__EMSCRIPTEN__)
+// "Display rate" in a browser: frames go out on the display's refreshes, which the page counts
+// (vsync_pacer.h), one every so many of them. Natively vsync holds the game to the display; a
+// browser paces nothing for the game, and a clock of the game's own at the display's rate let
+// frames fall now in one refresh, now in the next: in Chrome a fifth of refreshes showed no new
+// frame and a fifth two. False when the page isn't counting (a hidden page has no animation frames),
+// and the caller paces by the clock instead.
+bool PaceToRefreshes() {
+  using Clock = std::chrono::steady_clock;
+  // A refresh this long in coming means none are coming: the page is hidden, or busy loading.
+  constexpr auto kStall = std::chrono::milliseconds(100);
+  constexpr auto kPoll = std::chrono::microseconds(500);
+  static VsyncPacer pacer;
+  static Clock::time_point released{};
+  static uint64_t lastCount = 0;
+  static Clock::time_point lastCountAt{};
+
+
+  const Clock::time_point now = Clock::now();
+  const uint64_t count = bd::platform::web::VsyncCount();
+  if (count != lastCount) {
+    lastCount = count;
+    lastCountAt = now;
+  }
+  if (count == 0 || now - lastCountAt > kStall) {
+    pacer.Reset();
+    released = {};
+    return false;
+  }
+
+  const double period_ms = 1000.0 / std::max(bd::platform::web::DisplayRate(), 1);
+  const double cost = released == Clock::time_point{}
+                          ? 1.0
+                          : std::chrono::duration<double, std::milli>(now - released).count() / period_ms;
+  // Refreshes that showed a new frame so far, for the pacer to tell frames never seen.
+  const int64_t fresh = static_cast<int64_t>(count - bd::platform::web::VsyncStale());
+  pacer.SetRefreshRate(1000.0 / period_ms);
+  const uint64_t target = pacer.Release(count, cost, fresh);
+  const Clock::time_point waitFrom = Clock::now();
+  while (bd::platform::web::VsyncCount() < target) {
+    if (Clock::now() - waitFrom > kStall) {
+      pacer.Reset();
+      break;
+    }
+    std::this_thread::sleep_for(kPoll);
+  }
+  released = Clock::now();
+  return true;
+}
+#endif
+
 void PaceFrame(bool idle = false) {
   using Clock = std::chrono::steady_clock;
   static Clock::time_point next{};
   i32 fps = bd::engine::GetFPSLimit();
 #if defined(__EMSCRIPTEN__)
-  // "Display rate" (0) is the display's rate. Natively vsync holds the game to it; a browser paces
-  // nothing for the game (vsync does nothing there), so it drew hundreds of frames a second and what
-  // the game counts by frames rather than by its 30 Hz tick ran fast with it.
+  // "Display rate" (0): the display's refreshes, or its rate by the clock where the page counts none.
+  if (fps <= 0 && !idle && !bd::engine::SofdecPlayer::Playing() && PaceToRefreshes()) {
+    next = {};
+    return;
+  }
   if (fps <= 0)
     fps = bd::platform::web::DisplayRate();
 #endif

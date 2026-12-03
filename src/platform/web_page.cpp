@@ -30,6 +30,8 @@ std::atomic<bool> g_fullscreen{false};
 std::atomic<bool> g_first_frame_told{false};
 #if defined(__EMSCRIPTEN__)
 std::atomic<int> g_display_rate{60};
+std::atomic<uint64_t> g_vsync_count{0};
+std::atomic<uint64_t> g_vsync_stale{0};
 #endif
 
 #if defined(__EMSCRIPTEN__)
@@ -89,6 +91,22 @@ int DisplayRate() {
 #endif
 }
 
+uint64_t VsyncCount() {
+#if defined(__EMSCRIPTEN__)
+  return g_vsync_count.load(std::memory_order_acquire);
+#else
+  return 0;
+#endif
+}
+
+uint64_t VsyncStale() {
+#if defined(__EMSCRIPTEN__)
+  return g_vsync_stale.load(std::memory_order_acquire);
+#else
+  return 0;
+#endif
+}
+
 void SetFullscreen(bool on) {
 #if defined(__EMSCRIPTEN__)
   Ask(on ? Call::kFullscreenOn : Call::kFullscreenOff);
@@ -133,5 +151,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE void bd_web_fullscreen_changed(int on) {
 // its animation frames, when it changes. Untrusted as any page value: kept within 24 to 500 Hz.
 extern "C" EMSCRIPTEN_KEEPALIVE void bd_web_display_rate(int hz) {
   bd::platform::web::g_display_rate.store(hz < 24 ? 24 : (hz > 500 ? 500 : hz), std::memory_order_relaxed);
+}
+
+// The page calls this (Module._bd_web_vsync) from each of its animation frames: one refresh more,
+// and whether the game drew a new frame since the refresh before (fresh). Atomics only, on the page's
+// main thread.
+extern "C" EMSCRIPTEN_KEEPALIVE void bd_web_vsync(int fresh) {
+  if (!fresh)
+    bd::platform::web::g_vsync_stale.fetch_add(1, std::memory_order_relaxed);
+  bd::platform::web::g_vsync_count.fetch_add(1, std::memory_order_release);
 }
 #endif
