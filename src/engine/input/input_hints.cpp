@@ -56,6 +56,9 @@ std::atomic<bool> g_hintsOn{true};
 // field's owner too) and no loading wheel up.
 std::atomic<bool> g_inField{false};
 std::atomic<bool> g_loading{false};
+// Who owns the input, for the page: published here on the input thread, since MenuMouse::Get()'s
+// first use takes a static's guard lock, which the page's thread must not.
+std::atomic<InputOwner> g_owner{InputOwner::Field};
 
 bool IsMouseButton(const Source &source) {
   switch (static_cast<rex::VirtualKey>(source.code)) {
@@ -200,6 +203,7 @@ void TickInputHints() {
   // The loader keeps its now-loading animation's task between loads: on screen is what counts.
   g_loading.store(game.LoadingScreenUp() && game.Loader().NowLoadingAnime().IsVisible(), std::memory_order_relaxed);
   g_inField.store(game.FieldGameplayActive(), std::memory_order_relaxed);
+  g_owner.store(MenuMouse::Get().Owner(), std::memory_order_relaxed);
   HoldToSkip();
   PublishLabels();
 }
@@ -215,7 +219,7 @@ void TickInputHints() {
 // gone, and whether the hints are on (bd.input_hints). Atomics only: these run on the browser's main
 // thread, which must take no lock.
 extern "C" EMSCRIPTEN_KEEPALIVE const char *bd_web_input_owner() {
-  return bd::engine::ToString(bd::engine::MenuMouse::Get().Owner());
+  return bd::engine::ToString(bd::engine::g_owner.load(std::memory_order_relaxed));
 }
 extern "C" EMSCRIPTEN_KEEPALIVE const char *bd_web_input_key(int hint) {
   using namespace bd::engine;

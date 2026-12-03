@@ -7,14 +7,14 @@
 
 namespace bd::engine::camp {
 
-bool OpeningLetsCampOpen(std::string_view stage, uint32_t sceneFlags, bool campKeyHeld) {
-  return campKeyHeld && (sceneFlags & kMenuLockBit) != 0 && stage == kOpeningStage;
+bool OpeningLetsCampOpen(std::string_view stage, bool campKeyHeld) {
+  return campKeyHeld && stage == kOpeningStage;
 }
 
 ShutKeys FieldKeysShut(std::string_view stage, uint32_t sceneFlags, int32_t cooldown, bool campInOpening) {
   ShutKeys shut;
   shut.map = (sceneFlags & kMenuLockBit) != 0 || cooldown > kCampCloseCooldown;
-  shut.camp = shut.map && !(campInOpening && OpeningLetsCampOpen(stage, sceneFlags, true));
+  shut.camp = shut.map && !(campInOpening && OpeningLetsCampOpen(stage, true));
   return shut;
 }
 

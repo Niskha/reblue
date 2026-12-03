@@ -90,12 +90,11 @@ AnimeMenu TopList() {
 
 }  // namespace
 
-bool CampOpeningLetsCampOpen(u32 sceneFlags) {
-  if (!kCampInOpening || (sceneFlags & camp::kMenuLockBit) == 0 ||
-      !InputActions::Get().Held(Action::MainMenu))
+bool CampOpeningLetsCampOpen() {
+  if (!kCampInOpening || !InputActions::Get().Held(Action::MainMenu))
     return false;
   const ScriptManTask scene = Game::Get().ScriptManTask();
-  return scene && camp::OpeningLetsCampOpen(scene.Script().Name(), sceneFlags, true);
+  return scene && camp::OpeningLetsCampOpen(scene.Script().Name(), true);
 }
 
 void TickCampAccess() {
@@ -145,18 +144,19 @@ void TickCampAccess() {
 // The camp key's check in ScriptManTask__Update (the scene task's update), at its two refusals the
 // opening's script holds: the lock bit of the flag word just loaded into r11, then the cooldown
 // loaded into r11 a few tests later (camp_jump.h). Everything else the check tests still applies:
-// the player standing free, no event, no message, the camp and map tasks idle.
+// the player standing free, no event, no message, the camp and map tasks idle. The stage's name is
+// only built when one of the two would refuse.
 REX_MIDASM_HOOK(bdCampOpeningLock, (PPCRegister & flags)) {
-  if (bd::engine::CampOpeningLetsCampOpen(flags.u32))
+  if ((flags.u32 & bd::engine::camp::kMenuLockBit) != 0 && bd::engine::CampOpeningLetsCampOpen())
     flags.u64 &= ~u64(bd::engine::camp::kMenuLockBit);
 }
 REX_MIDASM_AT(bdCampOpeningLock, 0x8219F088, before, r11);
 
-REX_MIDASM_HOOK(bdCampOpeningCooldown, (PPCRegister & cooldown, PPCRegister & scene)) {
-  if (bd::engine::CampOpeningLetsCampOpen(bd::engine::ScriptManTask(scene.u32).MenuFlags()))
+REX_MIDASM_HOOK(bdCampOpeningCooldown, (PPCRegister & cooldown)) {
+  if (cooldown.s32 > 0 && bd::engine::CampOpeningLetsCampOpen())
     cooldown.u64 = 0;
 }
-REX_MIDASM_AT(bdCampOpeningCooldown, 0x8219F164, before, r11, r31);
+REX_MIDASM_AT(bdCampOpeningCooldown, 0x8219F164, before, r11);
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>

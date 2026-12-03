@@ -38,10 +38,9 @@ f64 PerCount(std::atomic<u64> &ns, std::atomic<u32> &count, bool &has) {
 
 } // namespace
 
-FrameMeter &FrameMeter::Get() {
-  static FrameMeter instance;
-  return instance;
-}
+constinit FrameMeter FrameMeter::instance_;
+
+FrameMeter &FrameMeter::Get() { return instance_; }
 
 void FrameMeter::ResetAccumulators() {
   tickStartNs_.store(0, std::memory_order_relaxed);

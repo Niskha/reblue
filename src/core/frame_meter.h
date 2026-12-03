@@ -85,7 +85,7 @@ private:
     f32 ms;
   };
 
-  FrameMeter() = default;
+  constexpr FrameMeter() = default;
   FrameMeter(const FrameMeter &) = delete;
   FrameMeter &operator=(const FrameMeter &) = delete;
 
@@ -118,6 +118,11 @@ private:
   mutable std::mutex snapshotMutex_;
   Sample snapshot_;
   bool snapshotValid_ = false;
+
+  // Built at compile time (constinit), not on first use: the page's exports (browser builds) read
+  // it on the browser's main thread, where a function-local static's first use takes the guard's
+  // lock, and the page could get there first (an abort in __cxa_guard_release, 2026-12-03).
+  static FrameMeter instance_;
 };
 
 const char *ToString(FrameBound bound);

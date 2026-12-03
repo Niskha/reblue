@@ -8,13 +8,11 @@
  */
 #pragma once
 
-#include <rex/types.h>
-
 namespace bd::engine {
 
-// Whether the camp key's check in the scene task's update may pass the opening's lock, given the
-// scene task's flag word (camp_jump.h): browser builds, while the camp key is held.
-bool CampOpeningLetsCampOpen(u32 sceneFlags);
+// Whether the camp key's check in the scene task's update may pass the opening's lock bit and
+// cooldown (camp_jump.h): browser builds, in the opening, while the camp key is held.
+bool CampOpeningLetsCampOpen();
 
 // Once per pad poll, after the actions resolve (pad_writer.cpp), on the game's thread: starts a
 // jump on a page key and moves it along.

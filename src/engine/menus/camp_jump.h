@@ -36,16 +36,17 @@ enum class Page : int {
 int RowOf(std::span<const int> entryIds, Page page);
 
 // The opening's stage: Talta, where a new game starts once its credits end. Its script keeps the
-// camp shut with two things the camp key's check in ScriptManTask__Update reads: bit 0 of the
-// scene task's flag word (+1648), which the script sets, and a cooldown (+1652) that
-// bdScriptPostExecute renews to 30 on every pass while the scene's script runs.
+// camp shut with what the camp key's check in ScriptManTask__Update reads besides the player's
+// state: bit 0 of the scene task's flag word, which the script sets on a new game, and a cooldown
+// that bdScriptPostExecute renews to 30 on every pass while the scene's script runs (all that
+// shuts it after a save made there is loaded: the bit is clear then).
 inline constexpr std::string_view kOpeningStage = "bg41_01";
 inline constexpr uint32_t kMenuLockBit = 0x1;
 
-// Whether the camp key's check lets the camp open past the opening's lock: in the opening only,
-// only with the lock bit set (anything else the check refuses for still stands), and only while
-// the camp key is held, so the map key (the same check's other button) stays shut there.
-bool OpeningLetsCampOpen(std::string_view stage, uint32_t sceneFlags, bool campKeyHeld);
+// Whether the camp key's check lets the camp open past those two: in the opening only, and only
+// while the camp key is held, so the map key (the same check's other button) stays shut there.
+// Everything else the check refuses for still stands.
+bool OpeningLetsCampOpen(std::string_view stage, bool campKeyHeld);
 
 // The cooldown the camp leaves as it closes, which runs out in as many frames; more is a script's.
 inline constexpr int32_t kCampCloseCooldown = 5;
