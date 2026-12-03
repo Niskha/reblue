@@ -18,10 +18,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <vector>
 
 #include "platform/block_hashes.h"
@@ -59,6 +61,7 @@ class BlockCache {
   Block Find(uint64_t file_id, uint64_t index);
   void Put(uint64_t file_id, uint64_t index, Block block);
   uint64_t bytes() const;
+  uint64_t capacity() const { return capacity_; }
 
  private:
   struct Entry {
@@ -72,14 +75,55 @@ class BlockCache {
   uint64_t bytes_ = 0;
 };
 
-// Fills out with the run's bytes (BlockRunBytes of them), false on failure.
-using BlockRunFetchFn = std::function<bool(const BlockRun& run, size_t length, uint8_t* out)>;
+// Where a fetched run's bytes go: pieces filled in order, the run's first bytes into the first. A
+// read has the blocks it covers whole fetched straight into its output and only the others (its
+// first and last, when it covers part of them) into buffers of their own, so a large read isn't
+// held in memory twice on its way to the game.
+struct FetchPiece {
+  uint8_t* data = nullptr;
+  size_t length = 0;
+};
+
+// Bytes in the pieces together.
+inline size_t PiecesBytes(std::span<const FetchPiece> pieces) {
+  size_t total = 0;
+  for (const FetchPiece& piece : pieces) {
+    total += piece.length;
+  }
+  return total;
+}
+
+// bytes [0, length) into the pieces, in order; false, with nothing copied, unless length is exactly
+// their total.
+inline bool CopyIntoPieces(std::span<const FetchPiece> pieces, const uint8_t* bytes, size_t length) {
+  if (length != PiecesBytes(pieces)) {
+    return false;
+  }
+  size_t at = 0;
+  for (const FetchPiece& piece : pieces) {
+    std::memcpy(piece.data, bytes + at, piece.length);
+    at += piece.length;
+  }
+  return true;
+}
+
+// Fills the pieces with the run's bytes (BlockRunBytes of them: PiecesBytes of the pieces), false on
+// failure.
+using BlockRunFetchFn = std::function<bool(const BlockRun& run, std::span<const FetchPiece> pieces)>;
+
+// A read no larger than this share of the cache keeps the blocks it covers whole in it too (a copy);
+// a larger one would push out the blocks other reads are near for blocks the game has just been
+// given whole, and copy them all. The blocks a read covers in part are always kept.
+inline constexpr uint64_t kCacheWholeBlocksDivisor = 4;
 
 // Bytes [offset, offset + length) of file file_id (file_size bytes, block hashes hashes) into out:
-// cached blocks as they are, the others fetched in runs and checked. With a cache, fetched blocks
-// are kept in it; without one (streams, read once), nothing is kept. False if the range leaves the
-// file, a fetch fails or a run doesn't match its hashes (bad_block, if given, then names the first
-// bad hash block); nothing from a failed run is cached.
+// cached blocks as they are, the others fetched in runs and checked. Blocks the read covers whole
+// are fetched into out and checked there; the others into buffers of their own. With a cache, the
+// blocks covered in part are kept in it, and those covered whole too when the read is no larger
+// than the cache's capacity / kCacheWholeBlocksDivisor; without one (streams, read once), nothing is
+// kept. False if the range leaves the file, a fetch fails or a run doesn't match its hashes
+// (bad_block, if given, then names the first bad hash block); nothing from a failed run is cached,
+// and out's contents are then unspecified (it may hold the bytes of a run that failed its check).
 bool ReadThroughBlocks(uint64_t file_id, uint64_t file_size, const BlockHashes& hashes, BlockCache* cache,
                        uint64_t offset, size_t length, uint8_t* out, const BlockRunFetchFn& fetch,
                        uint64_t* bad_block = nullptr);

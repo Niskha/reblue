@@ -89,39 +89,71 @@ bool ReadThroughBlocks(uint64_t file_id, uint64_t file_size, const BlockHashes& 
   if (length == 0) {
     return true;
   }
+  const uint64_t end = offset + length;  // <= file_size, checked above
   const uint64_t first = offset / kFetchBlockBytes;
-  const uint64_t last = (offset + length - 1) / kFetchBlockBytes;
+  const uint64_t last = (end - 1) / kFetchBlockBytes;
+  // Per block of the read: the cached or newly fetched copy to take its bytes from, or none when it
+  // was fetched straight into out (in_out).
   std::vector<BlockCache::Block> blocks(static_cast<size_t>(last - first + 1));
+  std::vector<bool> in_out(blocks.size(), false);
   if (cache != nullptr) {
     for (uint64_t index = first; index <= last; ++index) {
       blocks[index - first] = cache->Find(file_id, index);
     }
   }
+  const bool cache_whole = cache != nullptr && length <= cache->capacity() / kCacheWholeBlocksDivisor;
   const auto runs =
       PlanBlockRuns(offset, length, file_size, [&](uint64_t index) { return blocks[index - first] != nullptr; });
   for (const BlockRun& run : runs) {
-    const size_t run_length = static_cast<size_t>(BlockRunBytes(run, file_size));
-    std::vector<uint8_t> data(run_length);
-    const uint64_t start = run.first * kFetchBlockBytes;
-    if (run_length == 0 || !fetch(run, run_length, data.data()) ||
-        !hashes.Check(start, data.data(), run_length, bad_block)) {
+    if (BlockRunBytes(run, file_size) == 0) {
+      return false;
+    }
+    // A run's blocks all lie inside the file (PlanBlockRuns plans only blocks the read covers).
+    std::vector<FetchPiece> pieces(static_cast<size_t>(run.count));
+    std::vector<std::vector<uint8_t>> own(static_cast<size_t>(run.count));  // blocks covered in part
+    for (uint64_t k = 0; k < run.count; ++k) {
+      const uint64_t block_start = (run.first + k) * kFetchBlockBytes;
+      const size_t block_length = static_cast<size_t>(std::min(kFetchBlockBytes, file_size - block_start));
+      if (block_start >= offset && block_start + block_length <= end) {
+        pieces[k] = {out + (block_start - offset), block_length};
+      } else {
+        own[k].resize(block_length);
+        pieces[k] = {own[k].data(), block_length};
+      }
+    }
+    if (!fetch(run, pieces)) {
       return false;
     }
     for (uint64_t k = 0; k < run.count; ++k) {
-      const size_t from = static_cast<size_t>(k * kFetchBlockBytes);
-      const size_t to = std::min<size_t>(from + static_cast<size_t>(kFetchBlockBytes), run_length);
-      auto block = std::make_shared<const std::vector<uint8_t>>(data.begin() + from, data.begin() + to);
-      if (cache != nullptr) {
-        cache->Put(file_id, run.first + k, block);
+      if (!hashes.Check((run.first + k) * kFetchBlockBytes, pieces[k].data, pieces[k].length, bad_block)) {
+        return false;
       }
-      blocks[run.first + k - first] = std::move(block);
+    }
+    for (uint64_t k = 0; k < run.count; ++k) {
+      const uint64_t index = run.first + k;
+      if (own[k].empty()) {
+        in_out[index - first] = true;
+        if (cache_whole) {
+          cache->Put(file_id, index,
+                     std::make_shared<const std::vector<uint8_t>>(pieces[k].data, pieces[k].data + pieces[k].length));
+        }
+        continue;
+      }
+      auto block = std::make_shared<const std::vector<uint8_t>>(std::move(own[k]));
+      if (cache != nullptr) {
+        cache->Put(file_id, index, block);
+      }
+      blocks[index - first] = std::move(block);
     }
   }
   for (uint64_t index = first; index <= last; ++index) {
+    if (in_out[index - first]) {
+      continue;
+    }
     const BlockCache::Block& block = blocks[index - first];
     const uint64_t block_start = index * kFetchBlockBytes;
     const uint64_t from = std::max(offset, block_start);
-    const uint64_t to = std::min<uint64_t>(offset + length, block_start + block->size());
+    const uint64_t to = std::min<uint64_t>(end, block_start + block->size());
     if (to <= from) {
       return false;  // a cached block shorter than the file says: not ours
     }

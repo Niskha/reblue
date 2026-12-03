@@ -306,12 +306,12 @@ void TaskThread::Run() {
 BlockRunFetchFn ServeEarlyRun(BlockRun run, std::vector<uint8_t> bytes, BlockRunFetchFn fetch) {
   auto early = std::make_shared<std::vector<uint8_t>>(std::move(bytes));
   auto served = std::make_shared<std::atomic<bool>>(false);
-  return [run, early, served, fetch = std::move(fetch)](const BlockRun& wanted, size_t length, uint8_t* out) {
-    if (wanted.first == run.first && wanted.count == run.count && length == early->size() && !served->exchange(true)) {
-      std::memcpy(out, early->data(), length);
-      return true;
+  return [run, early, served, fetch = std::move(fetch)](const BlockRun& wanted, std::span<const FetchPiece> pieces) {
+    if (wanted.first == run.first && wanted.count == run.count && PiecesBytes(pieces) == early->size() &&
+        !served->exchange(true)) {
+      return CopyIntoPieces(pieces, early->data(), early->size());
     }
-    return fetch(wanted, length, out);
+    return fetch(wanted, pieces);
   };
 }
 
@@ -591,14 +591,15 @@ constexpr uint64_t kMaxManifestFetchBytes = 4u << 20;
 // request that never answers held the game's thread for as long as the browser kept the connection
 // (checked with serve-local.py --faults stall=...,stall-seconds=35: reads waited the whole 35 s). The
 // XHR standard forbids a synchronous request's timeout on a page only; these run on workers. The body
-// goes straight into out when it fits capacity; *received is its length either way. Returns the
-// status: 0 for no answer (a network error, the timeout). reload: "Cache-Control: no-cache", which
-// makes the browser go to the server and replace what its cache holds (for a block that failed its
-// hash, which the cache may keep as immutable). Pointers are made unsigned: the heap passes 2 GiB.
+// goes into pieces, count of them (address and length pairs of 32-bit words: FetchPiece), in order,
+// when it fits them all; *received is its length either way. Returns the status: 0 for no answer (a
+// network error, the timeout). reload: "Cache-Control: no-cache", which makes the browser go to the
+// server and replace what its cache holds (for a block that failed its hash, which the cache may keep
+// as immutable). Pointers are made unsigned: the heap passes 2 GiB.
 // clang-format off
-EM_JS(int, bd_web_get_js, (const char* url, int reload, int timeout_ms, uint8_t* out, double capacity, double* received), {
+EM_JS(int, bd_web_get_js, (const char* url, int reload, int timeout_ms, const uint32_t* pieces, int count, double* received), {
   url >>>= 0;
-  out >>>= 0;
+  pieces >>>= 0;
   received >>>= 0;
   var xhr = new XMLHttpRequest();
   var body = null;
@@ -616,25 +617,44 @@ EM_JS(int, bd_web_get_js, (const char* url, int reload, int timeout_ms, uint8_t*
     return 0;
   }
   HEAPF64[received >>> 3] = body.length;
+  var capacity = 0;
+  for (var i = 0; i < count; i++) {
+    capacity += HEAPU32[(pieces >>> 2) + 2 * i + 1];
+  }
   if (body.length <= capacity) {
-    HEAPU8.set(body, out);
+    var at = 0;
+    for (var i = 0; i < count && at < body.length; i++) {
+      var length = Math.min(HEAPU32[(pieces >>> 2) + 2 * i + 1], body.length - at);
+      HEAPU8.set(body.subarray(at, at + length), HEAPU32[(pieces >>> 2) + 2 * i]);
+      at += length;
+    }
   }
   return xhr.status;
 });
 // clang-format on
 
-// GET url into out (capacity bytes), tried again while check says kRetry and the retry budget lasts.
-// check decides from the status and the body's length; *received gets the length of the body kept.
+// GET url into pieces (PiecesBytes of them, which check is to hold the body to), tried again while
+// check says kRetry and the retry budget lasts. check decides from the status and the body's length;
+// *received gets the length of the body kept.
 template <typename Check>
-bool FetchWithRetries(const std::string& url, uint8_t* out, uint64_t capacity, uint64_t* received, Check check,
+bool FetchWithRetries(const std::string& url, std::span<const FetchPiece> pieces, uint64_t* received, Check check,
                       bool reload = false) {
+  // For bd_web_get_js: each piece as its address and length, 32-bit words (wasm32 addresses).
+  std::vector<uint32_t> words(pieces.size() * 2);
+  for (size_t i = 0; i < pieces.size(); ++i) {
+    if (pieces[i].length > UINT32_MAX) {
+      return false;
+    }
+    words[2 * i] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pieces[i].data));
+    words[2 * i + 1] = static_cast<uint32_t>(pieces[i].length);
+  }
   const double first_try = emscripten_get_now();
   RetryingRequest retrying;
   for (unsigned attempt = 1;; ++attempt) {
     double got_bytes = 0;
     const unsigned status = static_cast<unsigned>(
-        bd_web_get_js(url.c_str(), reload ? 1 : 0, static_cast<int>(kRequestTimeoutMs), out,
-                      static_cast<double>(capacity), &got_bytes));
+        bd_web_get_js(url.c_str(), reload ? 1 : 0, static_cast<int>(kRequestTimeoutMs), words.data(),
+                      static_cast<int>(pieces.size()), &got_bytes));
     const uint64_t got = static_cast<uint64_t>(got_bytes);
     g_requests.fetch_add(1, std::memory_order_relaxed);
     g_bytes.fetch_add(got, std::memory_order_relaxed);
@@ -659,19 +679,22 @@ bool FetchWithRetries(const std::string& url, uint8_t* out, uint64_t capacity, u
 bool FetchWhole(const std::string& url, uint64_t max_bytes, std::vector<uint8_t>& whole, bool reload = false) {
   whole.resize(static_cast<size_t>(max_bytes));
   uint64_t received = 0;
+  const FetchPiece piece{whole.data(), whole.size()};
   const bool ok = FetchWithRetries(
-      url, whole.data(), max_bytes, &received,
+      url, {&piece, 1}, &received,
       [&](unsigned status, uint64_t got) { return CheckWholeResponse(status, got, max_bytes); }, reload);
   whole.resize(ok ? static_cast<size_t>(received) : 0);
   return ok;
 }
 
-// A run of a hashed file's blocks (platform/block_fetch.h) into out: one 200 of exactly length bytes
-// at its block URL. reload as for bd_web_get_js.
-bool FetchBlockRun(const std::string& versioned_url, const BlockRun& run, size_t length, uint8_t* out, bool reload) {
+// A run of a hashed file's blocks (platform/block_fetch.h) into pieces: one 200 of exactly their
+// length at its block URL. reload as for bd_web_get_js.
+bool FetchBlockRun(const std::string& versioned_url, const BlockRun& run, std::span<const FetchPiece> pieces,
+                   bool reload) {
+  const size_t length = PiecesBytes(pieces);
   uint64_t received = 0;
   return FetchWithRetries(
-      BlockRunUrl(versioned_url, run.first, run.count), out, length, &received,
+      BlockRunUrl(versioned_url, run.first, run.count), pieces, &received,
       [&](unsigned status, uint64_t got) -> FetchCheck {
         const FetchCheck whole = CheckWholeResponse(status, got, length);
         if (whole.verdict == FetchVerdict::kOk && got != length) {
@@ -724,8 +747,8 @@ class GameFileSource {
       return false;
     }
     BlockCache* cache = stream_ ? nullptr : &SharedBlockCache();
-    BlockRunFetchFn fetch = [this](const BlockRun& run, size_t run_length, uint8_t* into) {
-      return FetchBlockRun(url_, run, run_length, into, false);
+    BlockRunFetchFn fetch = [this](const BlockRun& run, std::span<const FetchPiece> pieces) {
+      return FetchBlockRun(url_, run, pieces, false);
     };
     const BlockHashes* hashes = Hashes(offset, length, cache, fetch);
     if (hashes == nullptr) {
@@ -745,8 +768,8 @@ class GameFileSource {
     bool recovered = false;
     const bool reloaded = reloads_.Take(bad_block);
     if (reloaded) {
-      const BlockRunFetchFn reload = [this](const BlockRun& run, size_t run_length, uint8_t* into) {
-        return FetchBlockRun(url_, run, run_length, into, true);
+      const BlockRunFetchFn reload = [this](const BlockRun& run, std::span<const FetchPiece> pieces) {
+        return FetchBlockRun(url_, run, pieces, true);
       };
       recovered = ReadThroughBlocks(id_, size_, *hashes, cache, offset, length, out, reload, &bad_again);
       if (!recovered && bad_again != UINT64_MAX && reloads_.ConfirmBad(bad_again)) {  // wrong from the server itself
@@ -793,7 +816,8 @@ class GameFileSource {
       if (!runs.empty()) {
         std::vector<uint8_t> early(static_cast<size_t>(BlockRunBytes(runs.front(), size_)));
         // A failed early fetch is no failure: ReadThroughBlocks asks for the run again, and says why.
-        if (FetchBlockRun(url_, runs.front(), early.size(), early.data(), false)) {
+        const FetchPiece piece{early.data(), early.size()};
+        if (FetchBlockRun(url_, runs.front(), {&piece, 1}, false)) {
           fetch = ServeEarlyRun(runs.front(), std::move(early), std::move(fetch));
         }
       }
