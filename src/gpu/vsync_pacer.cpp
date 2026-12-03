@@ -123,7 +123,12 @@ uint64_t VsyncPacer::Release(uint64_t now, double cost, int64_t fresh) {
     restartWindow();
   } else if (interval_ > 1 && count_ >= kMinFrames && Misses(kDownFit * (interval_ - 1), false) <= kDownMisses) {
     if (++downRun_ >= downFrames_) {
-      --interval_;
+      // Straight to the shortest interval the frames fit with room to spare: after a slow spell
+      // (every fourth refresh), frames that fit one again don't wait out three steps of their own.
+      int fits = interval_ - 1;
+      while (fits > 1 && Misses(kDownFit * (fits - 1), false) <= kDownMisses)
+        --fits;
+      interval_ = fits;
       sinceDown_ = 0;
       restartWindow();
     }
