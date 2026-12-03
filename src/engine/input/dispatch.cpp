@@ -1,6 +1,7 @@
 #include "core/cvar_table.h"
 #include "engine/input/dispatch.h"
 
+#include "core/frame_meter.h"
 #include "core/settings.h"
 #include "engine/cutscene_pause.h"
 #include "engine/game.h"
@@ -22,10 +23,7 @@ bool DevmodeOn() { return bd::cvars::Get().devmode.Get(); }
 
 void ToggleDebugOverlay() { Game::Get().ToggleMindows(); }
 
-void ToggleOverlay() {
-  auto &overlay = bd::cvars::Get().perf_overlay;
-  (void)overlay.Set(!overlay.Get());
-}
+void ToggleOverlay() { (void)bd::FrameMeter::Get().CycleLevel(); }
 
 void TogglePause() { CutscenePause::Get().Toggle(); }
 

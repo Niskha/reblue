@@ -118,7 +118,7 @@ bool ReadElapsedNs(plume::RenderQueryPool *pool, f64 &elapsed_ns) {
 } // namespace
 
 void GpuTimerBegin(plume::RenderDevice *device, plume::RenderCommandList *cmd) {
-  if (!FrameMeter::Get().On() || g_active >= 0 || !device || !cmd)
+  if (FrameMeter::Get().Level() != OverlayLevel::GPU || g_active >= 0 || !device || !cmd)
     return;
   if (!g_checked) {
     g_checked = true;

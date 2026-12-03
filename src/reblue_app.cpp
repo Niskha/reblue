@@ -47,6 +47,7 @@
 #include "core/app_root.h"
 #include "core/build_info.h"
 #include "core/cvar_table.h"
+#include "core/frame_meter.h"
 #include "core/i18n.h"
 #include "core/logging.h"
 #include "core/settings.h"
@@ -220,6 +221,7 @@ rex::Result<void> ReblueApp::OnInit() {
   bd::engine::Bindings::Get().Register();
   bd::SettingsMigration::Apply();
   DropBrowserDevmode();
+  bd::FrameMeter::Get().FollowSetting();
   bd::engine::Bindings::Get().ReportParseErrors();
   bd::engine::GameOptions::Get().Init();
 

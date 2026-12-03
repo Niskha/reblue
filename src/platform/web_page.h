@@ -30,6 +30,11 @@ void ReportProblem();
 // Tells the page whether to send debug information (Module.reblueSetTelemetry), when the player
 // changes the setting in the game's menu.
 void TelemetryChanged(bool on);
+// The display's refresh rate as the page measures it (Module._bd_web_display_rate), 60 until it
+// says; 0 where there is no page. A browser paces nothing for the game, so its "Display rate" frame
+// limit uses this (gpu/present.cpp).
+int DisplayRate();
+
 // Tells the page, the first time only, that the game has shown a frame (Module.reblueGameShown): its
 // loading screen comes down. Cheap enough to call on every frame.
 void FirstFrameShown();

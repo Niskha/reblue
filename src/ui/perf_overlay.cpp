@@ -44,6 +44,10 @@ void Line(ImU32 color, const std::string &text) {
   ImGui::PopStyleColor();
 }
 
+// The network level. A native build reads its files from disk; the browser page draws its own
+// counter, with the game data's traffic (page.js), since ImGui doesn't draw on WebGPU.
+void NetworkLines() { Line(kDim, std::string("net: files read from disk")); }
+
 } // namespace
 
 PerfOverlay::PerfOverlay(rex::ui::IUISystem &) {}
@@ -71,15 +75,26 @@ bool PerfOverlay::Draw(ImGuiIO &io) {
     return true;
   }
 
+  const bd::OverlayLevel level = bd::FrameMeter::Get().Level();
+  if (level == bd::OverlayLevel::Simple) {
+    Line(kText, std::format("{:.0f} fps", s.fps));
+    ImGui::End();
+    return true;
+  }
   Line(kText, std::format("{:.1f} fps   {:.2f} ms", s.fps, s.frameMs));
   Line(s.worstMs > s.frameMs * 2.0 ? kHitch : kDim,
        std::format("worst {:.1f} ms in 1 s", s.worstMs));
   Line(kDim, std::format("CPU main {:.1f} ms per tick", s.mainMs));
   Line(kDim, std::format("CPU render {:.1f} ms", s.renderMs));
-  Line(kDim, s.gpuAvailable ? std::format("GPU {:.1f} ms", s.gpuMs)
-                            : std::string("GPU n/a"));
-  Line(BoundColor(s.bound),
-       std::format("bound by {}", bd::ToString(s.bound)));
+  if (level == bd::OverlayLevel::Network)
+    NetworkLines();
+  if (level == bd::OverlayLevel::GPU) {
+    Line(kDim, s.gpuAvailable ? std::format("GPU {:.1f} ms", s.gpuMs)
+                              : std::string("GPU n/a"));
+    if (s.gpuAvailable)
+      Line(BoundColor(s.bound),
+           std::format("bound by {}", bd::ToString(s.bound)));
+  }
 
   f32 peak = 1.0f;
   for (u32 i = 0; i < s.graphCount; ++i)

@@ -32,16 +32,25 @@ constexpr OwnerMask kInEvent = LiveIn(O::Event);
 
 // Back. In a browser Esc can't always reach the game: it lets go of a locked pointer, and leaves
 // fullscreen in a browser without Keyboard Lock (Firefox); Backspace does neither.
+//
+// A, the same key everywhere: a prompt shows an action's first key (glyph_set.cpp, BoundChord), and
+// with Space first for confirm and Enter for interact the field said "Enter" to talk and the next
+// line "Space" to go on. Enter is first for both, Space and the left button still confirm, and
+// menus' Start moves to M, START everywhere else, so Enter is A alone.
 #if defined(__EMSCRIPTEN__)
 constexpr const char *kCancelKeys = "Escape,Backspace,RMB,PadB";
+constexpr const char *kConfirmKeys = "Return,Space,LMB,PadA";
+constexpr const char *kMenuStartKeys = "M,PadStart";
 #else
 constexpr const char *kCancelKeys = "Escape,RMB,PadB";
+constexpr const char *kConfirmKeys = "Space,LMB,PadA";
+constexpr const char *kMenuStartKeys = "Return,PadStart";
 #endif
 
 constexpr ActionDesc kDescs[kActionCount] = {
     {"confirm", "settings.action.confirm", ActionContext::General,
      kInConfirm,
-     ActionKind::Mapped, 0, -1, AxisPair::None, "Space,LMB,PadA"},
+     ActionKind::Mapped, 0, -1, AxisPair::None, kConfirmKeys},
     {"cancel", "settings.action.cancel", ActionContext::General,
      kInCancel,
      ActionKind::Mapped, 1, -1, AxisPair::None, kCancelKeys},
@@ -69,7 +78,7 @@ constexpr ActionDesc kDescs[kActionCount] = {
     {"last_item", "settings.action.last_item", ActionContext::General,
      kInMenus, ActionKind::Mapped, -1, 13, AxisPair::None, "F,End,PadRT"},
     {"start", "settings.action.start", ActionContext::General, kInMenu,
-     ActionKind::Mapped, -1, 4, AxisPair::None, "Return,PadStart"},
+     ActionKind::Mapped, -1, 4, AxisPair::None, kMenuStartKeys},
     {"next_leader", "settings.action.next_leader", ActionContext::CampMenu,
      kInCampTop, ActionKind::Mapped, -1, 15, AxisPair::None, "Q,PadRB"},
     {"prev_leader", "settings.action.prev_leader", ActionContext::CampMenu,

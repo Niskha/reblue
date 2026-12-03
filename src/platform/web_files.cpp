@@ -1118,15 +1118,26 @@ int GameReadsWaiting() {
 
 double GameBytesReceived() { return static_cast<double>(g_bytes.load(std::memory_order_relaxed)); }
 
+GameFileTraffic GameTraffic() {
+  GameFileTraffic traffic;
+  traffic.requests = g_requests.load(std::memory_order_relaxed);
+  traffic.bytes = GameBytesReceived();
+  traffic.waiting = GameReadsWaiting();
+  traffic.waited_s = (g_file_wait_us.load(std::memory_order_relaxed) + g_stream_waits.wait_us.load(std::memory_order_relaxed)) / 1e6;
+  traffic.stalls = g_stream_waits.stalls.load(std::memory_order_relaxed);
+  traffic.longest_stall_ms = g_stream_waits.longest_us.load(std::memory_order_relaxed) / 1e3;
+  traffic.bad_blocks = g_bad_blocks.load(std::memory_order_relaxed);
+  return traffic;
+}
+
 void ReportGameFileTraffic() {
+  const GameFileTraffic traffic = GameTraffic();
   std::printf(
       "web files: %llu requests, %.1f MiB so far; reads waited %.2f s (streams %.2f s); stream stalls %llu (longest "
       "%.0f ms); %llu bad blocks\n",
-      static_cast<unsigned long long>(g_requests.load(std::memory_order_relaxed)),
-      g_bytes.load(std::memory_order_relaxed) / 1048576.0,
-      (g_file_wait_us.load() + g_stream_waits.wait_us.load()) / 1e6, g_stream_waits.wait_us.load() / 1e6,
-      static_cast<unsigned long long>(g_stream_waits.stalls.load()), g_stream_waits.longest_us.load() / 1e3,
-      static_cast<unsigned long long>(g_bad_blocks.load(std::memory_order_relaxed)));
+      static_cast<unsigned long long>(traffic.requests), traffic.bytes / 1048576.0, traffic.waited_s,
+      g_stream_waits.wait_us.load() / 1e6, static_cast<unsigned long long>(traffic.stalls), traffic.longest_stall_ms,
+      static_cast<unsigned long long>(traffic.bad_blocks));
 }
 
 #endif
@@ -1137,4 +1148,19 @@ void ReportGameFileTraffic() {
 // The page samples these for its loading bars (page.js): reads waiting now, game data received.
 extern "C" EMSCRIPTEN_KEEPALIVE int bd_web_files_waiting() { return bd::platform::GameReadsWaiting(); }
 extern "C" EMSCRIPTEN_KEEPALIVE double bd_web_files_bytes() { return bd::platform::GameBytesReceived(); }
+// The frame rate counter's network level (page.js): 0 requests, 1 bytes, 2 reads waiting now, 3 seconds
+// reads waited, 4 stream stalls, 5 the longest stall in ms, 6 bad blocks; 0 for anything else.
+extern "C" EMSCRIPTEN_KEEPALIVE double bd_web_files_traffic(int figure) {
+  const bd::platform::GameFileTraffic t = bd::platform::GameTraffic();
+  switch (figure) {
+    case 0: return static_cast<double>(t.requests);
+    case 1: return t.bytes;
+    case 2: return t.waiting;
+    case 3: return t.waited_s;
+    case 4: return static_cast<double>(t.stalls);
+    case 5: return t.longest_stall_ms;
+    case 6: return static_cast<double>(t.bad_blocks);
+    default: return 0;
+  }
+}
 #endif

@@ -22,6 +22,16 @@ inline constexpr u32 kFrameMeterGraphPoints = 120;
 
 enum class FrameBound : u8 { None, CPUMain, CPURender, GPU };
 
+// What the perf overlay shows, in the order its hotkey steps through them: the frame rate alone;
+// with frame times and the CPU; with the game data's network traffic too; with the GPU's time.
+enum class OverlayLevel : int { Off, Simple, Detailed, Network, GPU };
+inline constexpr int kOverlayLevels = 5;
+
+// The level after level, wrapping to Off.
+constexpr OverlayLevel NextOverlayLevel(OverlayLevel level) {
+  return static_cast<OverlayLevel>((static_cast<int>(level) + 1) % kOverlayLevels);
+}
+
 class FrameMeter {
 public:
   struct Sample {
@@ -39,7 +49,16 @@ public:
 
   static FrameMeter &Get();
 
+  // Shown at all (any level but Off). Any thread: the level is a lone atomic, so the page's
+  // hotkey (platform/web_page.h) steps it from the browser's main thread without a lock.
   bool On() const;
+  OverlayLevel Level() const;
+  void SetLevel(OverlayLevel level);
+  // Steps to the next level and returns it.
+  OverlayLevel CycleLevel();
+  // bd.perf_overlay on means Detailed, as the overlay was before it had levels; it is followed
+  // when it changes (the console). Call once the settings are loaded.
+  void FollowSetting();
 
   void TickBegin();
   void TickEnd();
@@ -49,6 +68,10 @@ public:
 
   void GPUTime(f64 ms);
   void GPUUnavailable();
+  // The last second's figures as atomics, for a reader that must take no lock: the browser page,
+  // which draws the counter itself (ImGui doesn't draw on WebGPU). Negative until the first second.
+  enum class Figure : int { Fps, FrameMs, WorstMs, MainMs, RenderMs, Count };
+  f64 Published(Figure figure) const;
 
   void Present();
 
@@ -76,6 +99,8 @@ private:
   std::atomic<u64> gpuNs_{0};
   std::atomic<u32> gpuCount_{0};
   std::atomic<bool> gpuUnavailable_{false};
+  std::atomic<int> level_{static_cast<int>(OverlayLevel::Off)};
+  std::atomic<f64> published_[static_cast<int>(Figure::Count)] = {-1.0, -1.0, -1.0, -1.0, -1.0};
 
   // The present thread owns everything up to the snapshot, so only the snapshot
   // needs the lock.

@@ -236,6 +236,19 @@ bool MountGameFiles(const char* mount_point, const char* base_url, std::vector<s
 int GameReadsWaiting();
 double GameBytesReceived();
 
+// The game data's traffic so far, for the page's frame rate counter (Module._bd_web_files_traffic)
+// and the log. Any thread: every count is an atomic of its own.
+struct GameFileTraffic {
+  uint64_t requests = 0;
+  double bytes = 0;
+  int waiting = 0;         // reads waiting for the network now
+  double waited_s = 0;     // time reads waited, streams included
+  uint64_t stalls = 0;     // stream stalls (StreamWaitStats)
+  double longest_stall_ms = 0;
+  uint64_t bad_blocks = 0;
+};
+GameFileTraffic GameTraffic();
+
 // Prints the requests made, bytes received, time reads waited and streams' stalls so far. The
 // backend prints it every 30 s while the counts change, so a stall shows in the log and in reports.
 void ReportGameFileTraffic();

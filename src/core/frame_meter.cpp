@@ -56,7 +56,33 @@ void FrameMeter::ResetAccumulators() {
   historyHead_ = historyCount_ = 0;
 }
 
-bool FrameMeter::On() const { return bd::cvars::Get().perf_overlay.Get(); }
+bool FrameMeter::On() const { return Level() != OverlayLevel::Off; }
+
+OverlayLevel FrameMeter::Level() const {
+  return static_cast<OverlayLevel>(level_.load(std::memory_order_relaxed));
+}
+
+void FrameMeter::SetLevel(OverlayLevel level) {
+  level_.store(static_cast<int>(level), std::memory_order_relaxed);
+}
+
+OverlayLevel FrameMeter::CycleLevel() {
+  int level = level_.load(std::memory_order_relaxed);
+  while (!level_.compare_exchange_weak(
+      level, static_cast<int>(NextOverlayLevel(static_cast<OverlayLevel>(level))),
+      std::memory_order_relaxed)) {
+  }
+  return NextOverlayLevel(static_cast<OverlayLevel>(level));
+}
+
+void FrameMeter::FollowSetting() {
+  static rex::ScopeGuard watch;
+  const auto apply = [this](const bool &on) {
+    SetLevel(on ? OverlayLevel::Detailed : OverlayLevel::Off);
+  };
+  apply(bd::cvars::Get().perf_overlay.Get());
+  watch = bd::cvars::Get().perf_overlay.Bind(apply);
+}
 
 void FrameMeter::TickBegin() {
   if (!On())
@@ -85,6 +111,13 @@ void FrameMeter::RenderEnd() {
 void FrameMeter::GPUTime(f64 ms) {
   gpuNs_.fetch_add(static_cast<u64>(ms * 1e6), std::memory_order_relaxed);
   gpuCount_.fetch_add(1, std::memory_order_relaxed);
+}
+
+f64 FrameMeter::Published(Figure figure) const {
+  const int index = static_cast<int>(figure);
+  return index >= 0 && index < static_cast<int>(Figure::Count)
+             ? published_[index].load(std::memory_order_relaxed)
+             : -1.0;
 }
 
 void FrameMeter::GPUUnavailable() {
@@ -161,6 +194,14 @@ void FrameMeter::Present() {
   if (hasGpu && snap.gpuMs > top)
     snap.bound = FrameBound::GPU;
   snapshotValid_ = true;
+  const auto publish = [this](Figure figure, f64 value) {
+    published_[static_cast<int>(figure)].store(value, std::memory_order_relaxed);
+  };
+  publish(Figure::Fps, snap.fps);
+  publish(Figure::FrameMs, snap.frameMs);
+  publish(Figure::WorstMs, snap.worstMs);
+  publish(Figure::MainMs, hasMain ? snap.mainMs : -1.0);
+  publish(Figure::RenderMs, hasRender ? snap.renderMs : -1.0);
 }
 
 std::optional<FrameMeter::Sample> FrameMeter::Read() const {
@@ -184,3 +225,21 @@ const char *ToString(FrameBound bound) {
 }
 
 } // namespace bd
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+
+// The page's frame rate counter (page.js): its hotkey steps the level and is told the new one, and
+// it reads the level and the last second's figures (FrameMeter::Figure) to draw the counter itself,
+// since ImGui doesn't draw on WebGPU. Atomics only: these run on the browser's main thread, which
+// must take no lock.
+extern "C" EMSCRIPTEN_KEEPALIVE int bd_web_cycle_perf_overlay() {
+  return static_cast<int>(bd::FrameMeter::Get().CycleLevel());
+}
+extern "C" EMSCRIPTEN_KEEPALIVE int bd_web_perf_overlay_level() {
+  return static_cast<int>(bd::FrameMeter::Get().Level());
+}
+extern "C" EMSCRIPTEN_KEEPALIVE double bd_web_perf_figure(int figure) {
+  return bd::FrameMeter::Get().Published(static_cast<bd::FrameMeter::Figure>(figure));
+}
+#endif

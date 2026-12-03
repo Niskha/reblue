@@ -53,6 +53,13 @@ void PaceFrame(bool idle = false) {
   using Clock = std::chrono::steady_clock;
   static Clock::time_point next{};
   i32 fps = bd::engine::GetFPSLimit();
+#if defined(__EMSCRIPTEN__)
+  // "Display rate" (0) is the display's rate. Natively vsync holds the game to it; a browser paces
+  // nothing for the game (vsync does nothing there), so it drew hundreds of frames a second and what
+  // the game counts by frames rather than by its 30 Hz tick ran fast with it.
+  if (fps <= 0)
+    fps = bd::platform::web::DisplayRate();
+#endif
   if (bd::engine::SofdecPlayer::Playing())
     fps = 30;
   if (idle && (fps <= 0 || fps > kIdleFPS))

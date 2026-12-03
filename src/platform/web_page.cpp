@@ -28,6 +28,9 @@ namespace {
 
 std::atomic<bool> g_fullscreen{false};
 std::atomic<bool> g_first_frame_told{false};
+#if defined(__EMSCRIPTEN__)
+std::atomic<int> g_display_rate{60};
+#endif
 
 #if defined(__EMSCRIPTEN__)
 
@@ -78,6 +81,14 @@ bool Available() {
 
 bool Fullscreen() { return g_fullscreen.load(std::memory_order_relaxed); }
 
+int DisplayRate() {
+#if defined(__EMSCRIPTEN__)
+  return g_display_rate.load(std::memory_order_relaxed);
+#else
+  return 0;
+#endif
+}
+
 void SetFullscreen(bool on) {
 #if defined(__EMSCRIPTEN__)
   Ask(on ? Call::kFullscreenOn : Call::kFullscreenOff);
@@ -116,5 +127,11 @@ void FirstFrameShown() {
 // including when the player leaves it by holding Esc.
 extern "C" EMSCRIPTEN_KEEPALIVE void bd_web_fullscreen_changed(int on) {
   bd::platform::web::g_fullscreen.store(on != 0, std::memory_order_relaxed);
+}
+
+// The page calls this (Module._bd_web_display_rate) with the display's refresh rate, measured from
+// its animation frames, when it changes. Untrusted as any page value: kept within 24 to 500 Hz.
+extern "C" EMSCRIPTEN_KEEPALIVE void bd_web_display_rate(int hz) {
+  bd::platform::web::g_display_rate.store(hz < 24 ? 24 : (hz > 500 ? 500 : hz), std::memory_order_relaxed);
 }
 #endif
