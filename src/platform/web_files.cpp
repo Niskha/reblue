@@ -332,6 +332,34 @@ bool ReloadBudget::Take(uint64_t key) {
   return true;
 }
 
+bool ReloadBudget::ConfirmBad(uint64_t key) {
+  std::lock_guard lock(mutex_);
+  const auto it = confirmed_.find(key);
+  if (it == confirmed_.end()) {
+    if (confirmed_.size() >= kMaxKeys) {
+      return false;
+    }
+    if (kConfirmations > 1) {
+      confirmed_.emplace(key, 1);
+      return false;
+    }
+  } else if (++it->second < kConfirmations) {
+    return false;
+  }
+  return bad_.insert(key).second;
+}
+
+bool ReloadBudget::KnownBad(uint64_t key) {
+  std::lock_guard lock(mutex_);
+  return bad_.count(key) != 0;
+}
+
+bool ReloadBudget::AnyKnownBad(uint64_t first, uint64_t last) {
+  std::lock_guard lock(mutex_);
+  const auto it = bad_.lower_bound(first);
+  return it != bad_.end() && *it <= last;
+}
+
 size_t StreamBlockBytes(std::string_view path) {
   return path.starts_with("movie/") ? kMovieStreamBlockBytes : kStreamBlockBytes;
 }
@@ -505,6 +533,37 @@ void NotifyNetworkTrouble(bool on) {
   emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), TellPage, arg);
 }
 
+// A game file the server keeps sending wrong (ReloadBudget::ConfirmBad): nothing this session can read
+// it, so the page is told once per file (Module.onGameDataBroken(path), on its main thread) rather than
+// leave the game retrying behind a frozen picture.
+// clang-format off
+EM_JS(void, bd_game_data_broken_js, (const char* url), {
+  var hook = Module['onGameDataBroken'];
+  if (typeof hook !== 'function') {
+    return;
+  }
+  try {
+    hook(UTF8ToString(url >>> 0));
+  } catch (e) {
+    err('onGameDataBroken threw: ' + e);
+  }
+});
+// clang-format on
+
+void TellPageBroken(void* url) {
+  std::unique_ptr<std::string> owned(static_cast<std::string*>(url));
+  bd_game_data_broken_js(owned->c_str());
+}
+
+void NotifyGameDataBroken(const std::string& url) {
+  auto* copy = new std::string(url);
+  if (emscripten_is_main_runtime_thread()) {
+    TellPageBroken(copy);
+    return;
+  }
+  emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), TellPageBroken, copy);
+}
+
 // Counts this request among those retrying while it lives, from its first failure.
 class RetryingRequest {
  public:
@@ -659,6 +718,11 @@ class GameFileSource {
 
   // Bytes [offset, offset + length) into out, inside the file; false on failure.
   bool Read(uint64_t offset, size_t length, uint8_t* out) {
+    // What the server is known to send wrong fails at once (ReloadBudget::ConfirmBad), without a request.
+    if (length > 0 && (reloads_.KnownBad(ReloadBudget::kListKey) ||
+                       reloads_.AnyKnownBad(offset / kHashBlockBytes, (offset + length - 1) / kHashBlockBytes))) {
+      return false;
+    }
     BlockCache* cache = stream_ ? nullptr : &SharedBlockCache();
     BlockRunFetchFn fetch = [this](const BlockRun& run, size_t run_length, uint8_t* into) {
       return FetchBlockRun(url_, run, run_length, into, false);
@@ -685,6 +749,9 @@ class GameFileSource {
         return FetchBlockRun(url_, run, run_length, into, true);
       };
       recovered = ReadThroughBlocks(id_, size_, *hashes, cache, offset, length, out, reload, &bad_again);
+      if (!recovered && bad_again != UINT64_MAX && reloads_.ConfirmBad(bad_again)) {  // wrong from the server itself
+        TellBroken();
+      }
     }
     g_bad_blocks.fetch_add(1, std::memory_order_relaxed);
     const char* outcome = "not asked again";
@@ -741,8 +808,11 @@ class GameFileSource {
       }
       if (!hashes_.Assign(std::move(list), size_, root_)) {
         std::vector<uint8_t> again;
-        const bool recovered = reloads_.Take(ReloadBudget::kListKey) && FetchWhole(list_url_, bytes, again, true) &&
-                               hashes_.Assign(std::move(again), size_, root_);
+        const bool asked = reloads_.Take(ReloadBudget::kListKey) && FetchWhole(list_url_, bytes, again, true);
+        const bool recovered = asked && hashes_.Assign(std::move(again), size_, root_);
+        if (asked && !recovered && reloads_.ConfirmBad(ReloadBudget::kListKey)) {  // wrong from the server itself
+          TellBroken();
+        }
         Report(std::string("block list doesn't match the manifest's root; from the server again: ") +
                    (recovered ? "matches" : "no match"),
                !recovered);
@@ -753,6 +823,14 @@ class GameFileSource {
       loaded_ = true;
     }
     return &hashes_;
+  }
+
+  // The page is told the first time any part of this file becomes known bad.
+  void TellBroken() {
+    if (!told_broken_.exchange(true)) {
+      std::fprintf(stderr, "web files: %s: the server keeps sending it wrong; its reads fail from now on\n", url_.c_str());
+      NotifyGameDataBroken(url_);
+    }
   }
 
   // An integrity failure, on stderr: recovered, or failed (the read fails). A game may retry a failed
@@ -787,6 +865,7 @@ class GameFileSource {
   static constexpr unsigned kMaxReportsPerFile = 3;  // of recoveries, and of failures
   std::atomic<unsigned> recovery_reports_{0};
   std::atomic<unsigned> failure_reports_{0};
+  std::atomic<bool> told_broken_{false};
   ReloadBudget reloads_;
   std::mutex mutex_;
   bool loaded_ = false;  // hashes_ is set and no longer changes
