@@ -231,6 +231,12 @@ public:
   // How many entries the widget has. The cursor's upper bound and the drawn
   // cell count both come off this, so it is what makes a row reachable.
   int EntryCount() const;
+  // The id a screen gave an entry as it added it (AnimeMenu_addEntryData's index), which
+  // AnimeMenu_getCurrentEntryId reads back for the cursor's entry: the camp's top menu gives each
+  // row the state its page runs in, and leaves out the rows that can't be had yet. -1 past the
+  // end. Whether the entry can be chosen comes with it.
+  int EntryId(int entry) const;
+  bool EntryEnabled(int entry) const;
 
   // Rows the grid is laid out for, which the CSV fixes and a screen adding a
   // row of its own has to raise.

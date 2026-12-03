@@ -630,6 +630,24 @@ int AnimeMenu::EntryCount() const {
   return self ? static_cast<int>(self->entryData.size()) : 0;
 }
 
+int AnimeMenu::EntryId(int entry) const {
+  const auto *self = Self<AnimeMenu_t>();
+  if (!self || entry < 0)
+    return -1;
+  const auto *item =
+      mem::at<const AnimeItemData_t>(mem::vec_at(self->entryData, size_t(entry)));
+  return item ? static_cast<int>(item->index) : -1;
+}
+
+bool AnimeMenu::EntryEnabled(int entry) const {
+  const auto *self = Self<AnimeMenu_t>();
+  if (!self || entry < 0)
+    return false;
+  const auto *item =
+      mem::at<const AnimeItemData_t>(mem::vec_at(self->entryData, size_t(entry)));
+  return item && static_cast<i32>(item->enabled) != 0;
+}
+
 int AnimeMenu::RowCount() const { return static_cast<int>(GridRows()); }
 
 void AnimeMenu::GrowGridByOneRow() {

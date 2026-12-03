@@ -88,6 +88,9 @@ enum class Action : int {
   ResetCamera,
   Move,
   View,
+  OpenSkills,
+  OpenItems,
+  OpenSettings,
 
   SwitchSide,
   ShowStatus,

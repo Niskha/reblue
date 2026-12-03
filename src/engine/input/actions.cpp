@@ -45,9 +45,10 @@ constexpr OwnerMask kInEvent = LiveIn(O::Event);
 //   LB, RB  Q and R: the previous and next page or leader, the two field skills, the map's zoom.
 //   LT, RT  Z (or the middle button) and F: reset the camera, the field menu; first and last item.
 //   START  M: the map, skipping a scene. Menus' Start moved off Enter for it.
-//   Menus move with WASD as well as the arrows (the arrows turn the camera in the field). C, I and O
-//   are kept free for the class and item pages and the settings. The title's voice language takes
-//   no key (a pad's X only): it is a row of Config's Gameplay page, and rarely changed.
+//   C, I, O  straight to the camp's Skill page (a shadow's class), its Items and its Settings.
+//   Menus move with WASD as well as the arrows (the arrows turn the camera in the field). The
+//   title's voice language takes no key (a pad's X only): it is a row of Config's Gameplay page,
+//   and rarely changed.
 //   Holding A skips a cutscene as START does (engine/input/input_hints.cpp).
 #if defined(__EMSCRIPTEN__)
 #define BD_KEYS(browser, native) browser
@@ -117,6 +118,14 @@ constexpr ActionDesc kDescs[kActionCount] = {
      ActionKind::Mapped, -1, -1, AxisPair::Left, "W,S,A,D,LStick"},
     {"view", "settings.action.look", ActionContext::Field, kInLooking,
      ActionKind::Mapped, -1, -1, AxisPair::Right, "Up,Down,Left,Right,RStick"},
+    // Straight to a camp page (engine/menus/camp_access.cpp): from the field the camp opens on the
+    // page, from the camp's top menu the page opens.
+    {"open_skills", "settings.action.open_skills", ActionContext::Field,
+     LiveIn(O::Field, O::CampTop), ActionKind::Host, -1, -1, AxisPair::None, BD_KEYS("C", "")},
+    {"open_items", "settings.action.open_items", ActionContext::Field,
+     LiveIn(O::Field, O::CampTop), ActionKind::Host, -1, -1, AxisPair::None, BD_KEYS("I", "")},
+    {"open_settings", "settings.action.open_settings", ActionContext::Field,
+     LiveIn(O::Field, O::CampTop), ActionKind::Host, -1, -1, AxisPair::None, BD_KEYS("O", "")},
 
     {"switch_side", "settings.action.switch_side", ActionContext::Battle,
      LiveIn(O::BattleTarget), ActionKind::Mapped, -1, 11, AxisPair::None,

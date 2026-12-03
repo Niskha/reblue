@@ -13,6 +13,7 @@
 #include "engine/input/actions.h"
 #include "engine/input/binding_registry.h"
 #include "engine/input/input_hints.h"
+#include "engine/menus/camp_access.h"
 #include "engine/input/button_map.h"
 #include "engine/input/input_sources.h"
 #include "engine/input/pad_block.h"
@@ -178,6 +179,7 @@ void WritePadZero(bool route) {
   Bindings::Get().Reload();
   InputActions::Get().Resolve();
   TickInputHints();
+  TickCampAccess();
 
   AxisState axes = ResolveAxes();
   PadWords words = ResolveWords();

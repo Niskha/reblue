@@ -13,6 +13,7 @@
 
 #include <rex/types.h>
 
+#include "engine/d2anime/anime_menu.h"
 #include "engine/d2anime/d2anime_task.h"
 #include "engine/task.h"
 
@@ -40,6 +41,10 @@ public:
   D2AnimeTask Layout(size_t i) const;
 
   D2AnimeTask TopMenu() const;
+
+  // The top menu's list of pages. Its entry ids are the camp states the pages run in
+  // (camp_jump.h), and it holds only the pages the party can have.
+  AnimeMenu TopList() const;
 
   CampFtrTask Ftr() const;
 };

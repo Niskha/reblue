@@ -34,6 +34,12 @@ public:
   u32 MapId() const;
   u32 SceneState() const;
 
+  // What the camp key's and the map key's check (in ScriptManTask__Update) reads besides the
+  // player's state: a flag word whose bit 0 a stage's script sets to keep both shut, and a cooldown
+  // in frames, 5 after the camp closes and renewed to 30 while some scripts run.
+  u32 MenuFlags() const;
+  i32 MenuCooldown() const;
+
   engine::Script Script() const;
   engine::ScriptVars Vars() const;
   engine::MiniMapTask MiniMap() const;

@@ -24,7 +24,10 @@ namespace {
 struct ScriptManTask_t {
   /* 0x000 */ u8 _pad000[0x668];
   /* 0x668 */ be_u32 mapId;
-  /* 0x66C */ u8 _pad66C[0x6A0 - 0x66C];
+  /* 0x66C */ u8 _pad66C[0x670 - 0x66C];
+  /* 0x670 */ be_u32 menuFlags;
+  /* 0x674 */ be_i32 menuCooldown;
+  /* 0x678 */ u8 _pad678[0x6A0 - 0x678];
   /* 0x6A0 */ be_u32 sceneState;
   /* 0x6A4 */ u8 _pad6A4[0x6F8 - 0x6A4];
   /* 0x6F8 */ be_u32 scriptVars;
@@ -34,6 +37,8 @@ struct ScriptManTask_t {
   /* 0x77C */ be_u32 miniMapTask;
 };
 static_assert(offsetof(ScriptManTask_t, mapId) == 0x668);
+static_assert(offsetof(ScriptManTask_t, menuFlags) == 0x670);
+static_assert(offsetof(ScriptManTask_t, menuCooldown) == 0x674);
 static_assert(offsetof(ScriptManTask_t, sceneState) == 0x6A0);
 static_assert(offsetof(ScriptManTask_t, scriptVars) == 0x6F8);
 static_assert(offsetof(ScriptManTask_t, script) == 0x720);
@@ -44,6 +49,16 @@ static_assert(offsetof(ScriptManTask_t, miniMapTask) == 0x77C);
 u32 ScriptManTask::MapId() const {
   const auto *self = Self<ScriptManTask_t>();
   return self ? static_cast<u32>(self->mapId) : 0;
+}
+
+u32 ScriptManTask::MenuFlags() const {
+  const auto *self = Self<ScriptManTask_t>();
+  return self ? static_cast<u32>(self->menuFlags) : 0;
+}
+
+i32 ScriptManTask::MenuCooldown() const {
+  const auto *self = Self<ScriptManTask_t>();
+  return self ? static_cast<i32>(self->menuCooldown) : 0;
 }
 
 u32 ScriptManTask::SceneState() const {

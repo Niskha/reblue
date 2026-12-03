@@ -24,10 +24,14 @@ constexpr size_t kTopMenuSlot = 2;
 struct CampMainTask_t {
   /* 0x0000 */ u8 _pad0000[0x78];
   /* 0x0078 */ be_u32 layouts[CampMainTask::kLayoutCount];
-  /* 0x00B8 */ u8 _pad00B8[0x16AC - 0x00B8];
+  // The top menu's list, which the camp's update (0x822D8238) asks for a confirm and for the
+  // entry id of the row confirmed.
+  /* 0x00B8 */ be_u32 topList;
+  /* 0x00BC */ u8 _pad00BC[0x16AC - 0x00BC];
   /* 0x16AC */ be_u32 ftrTask;
 };
 static_assert(offsetof(CampMainTask_t, layouts) == 0x78);
+static_assert(offsetof(CampMainTask_t, topList) == 0xB8);
 static_assert(offsetof(CampMainTask_t, ftrTask) == 0x16AC);
 
 struct CampFtrTask_t {
@@ -55,6 +59,11 @@ D2AnimeTask CampMainTask::Layout(size_t i) const {
 }
 
 D2AnimeTask CampMainTask::TopMenu() const { return Layout(kTopMenuSlot); }
+
+AnimeMenu CampMainTask::TopList() const {
+  const auto *self = Self<CampMainTask_t>();
+  return AnimeMenu(self ? static_cast<u32>(self->topList) : 0);
+}
 
 CampFtrTask CampMainTask::Ftr() const {
   const auto *self = Self<CampMainTask_t>();
