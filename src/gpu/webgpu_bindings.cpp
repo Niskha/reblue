@@ -49,6 +49,7 @@ struct CachedSets {
 
 struct FetchSlotState {
   std::unordered_map<SetKey, CachedSets, SetKeyHash> sets;
+  u16 slots = fetch_slots::kAllSlots;
   u32 lastFrameSlot = ~u32{0};
   u64 frame = 0;
 };
@@ -100,7 +101,7 @@ void RetireUnusedSets(FetchSlotState &state) {
   }
 }
 
-void Bind(VideoState &s, const SlotIndices &unchecked) {
+void Bind(VideoState &s, const SlotIndices &unchecked, u16 slots) {
   auto *textures = Recording(s.texture_descriptor_set.get());
   auto *samplers = Recording(s.sampler_descriptor_set.get());
   if (!textures || !samplers || !s.command_list)
@@ -111,6 +112,7 @@ void Bind(VideoState &s, const SlotIndices &unchecked) {
       kNullTextureCubeDescriptorIndex};
   SlotIndices indices = unchecked;
   fetch_slots::Sanitize(indices, textures->count(), samplers->count(), kNull);
+  fetch_slots::KeepSlots(indices, slots, kNull);
   const SetKey key = fetch_slots::MakeKey(indices, *textures, *samplers);
 
   FetchSlotState &state = fetchSlots();
@@ -176,8 +178,10 @@ void BindFetchSlots(VideoState &s, const SharedConstants &shared) {
               sizeof(shared.textureCubeIndices));
   std::memcpy(indices.samplers, shared.samplerIndices,
               sizeof(shared.samplerIndices));
-  Bind(s, indices);
+  Bind(s, indices, fetchSlots().slots);
 }
+
+void UseFetchSlots(u16 slots) { fetchSlots().slots = slots; }
 
 void BindCopySource(VideoState &s, u32 textureIndex, u32 samplerIndex) {
   SlotIndices indices;
@@ -189,7 +193,7 @@ void BindCopySource(VideoState &s, u32 textureIndex, u32 samplerIndex) {
   }
   indices.textures[0][0] = textureIndex;
   indices.samplers[0] = samplerIndex;
-  Bind(s, indices);
+  Bind(s, indices, fetch_slots::kAllSlots);
 }
 
 void ReleaseFetchSlotSets() { fetchSlots().sets.clear(); }

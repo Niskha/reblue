@@ -26,6 +26,10 @@
 #include "gpu/shaders/shader_cache.h"
 
 #if defined(REBLUE_WEBGPU)
+#include <string_view>
+
+#include "gpu/webgpu_bindings.h"
+#include "gpu/webgpu_fetch_slots.h"
 #include "src/gpu/shaders/hlsl/bd_pe_ps_brightpass_clamp.hlsl.wgsl.h"
 #include "src/gpu/shaders/hlsl/bd_pe_ps_ms_bright_clamp.hlsl.wgsl.h"
 #elif defined(REBLUE_D3D12)
@@ -219,6 +223,25 @@ GuestShader *CreateShader(const be_u32 *function, ResourceType type) {
   return shader;
 }
 
+u16 ShaderFetchSlots(GuestShader *gs, u32 specConstants) {
+#if defined(REBLUE_WEBGPU)
+  if (!gs || gs->shader || !gs->shaderCacheEntry)
+    return fetch_slots::kAllSlots;
+  const void *clampBlob = nullptr;
+  size_t clampSize = 0;
+  if (BloomMaskClampBlob(gs->shaderCacheEntry->hash, clampBlob, clampSize))
+    return fetch_slots::kAllSlots;
+  const u32 masked = specConstants & gs->shaderCacheEntry->specConstantsMask;
+  std::lock_guard lock(g_shader_link_mutex);
+  auto it = gs->linkedFetchSlots.find(masked);
+  return it != gs->linkedFetchSlots.end() ? it->second : fetch_slots::kAllSlots;
+#else
+  (void)gs;
+  (void)specConstants;
+  return 0xFFFF;
+#endif
+}
+
 plume::RenderShader *GetOrLinkShader(GuestShader *gs, u32 specConstants) {
   if (!gs)
     return nullptr;
@@ -262,8 +285,14 @@ plume::RenderShader *GetOrLinkShader(GuestShader *gs, u32 specConstants) {
   // size + 1 keeps the module's NUL, as the host shader blobs do.
   auto sh = device->createShader(cache + wgsl->offset, size_t{wgsl->size} + 1,
                                  "main", plume::RenderShaderFormat::WGSL);
+  const u16 slots = fetch_slots::DeclaredSlots(
+      std::string_view(reinterpret_cast<const char *>(cache + wgsl->offset),
+                       wgsl->size),
+      kFetchTextureGroup, kFetchSamplerGroup);
   std::lock_guard lock(g_shader_link_mutex);
   auto [it, inserted] = gs->linkedShaders.try_emplace(masked, std::move(sh));
+  if (inserted && it->second)
+    gs->linkedFetchSlots[masked] = slots;
   return it->second.get();
 #elif !defined(REBLUE_D3D12)
   // Vulkan: one decoded SPIR-V module serves every spec constant value. The

@@ -28,6 +28,7 @@
 #include "gpu/pipeline/pso_recorder.h"
 #if defined(REBLUE_WEBGPU)
 #include "gpu/webgpu_bindings.h"
+#include "gpu/webgpu_fetch_slots.h"
 #endif
 
 namespace bd::gpu {
@@ -261,6 +262,18 @@ bool Video::FlushRenderStateLocked(u32 device_guest) {
     RecordPipelineState(lookup, CurrentRenderPassId(), built);
     s.command_list->setPipeline(pso);
     s.current_pso = pso;
+#if defined(REBLUE_WEBGPU)
+    // The slots this pipeline's shaders read, as Build linked them (the
+    // occlusion count swaps in a pixel shader of its own: all slots). A draw
+    // without a pixel shader reads only its vertex shader's.
+    UseFetchSlots(
+        lookup.occlusionCounting
+            ? fetch_slots::kAllSlots
+            : u16(ShaderFetchSlots(lookup.vertexShader, lookup.specConstants) |
+                  (lookup.pixelShader ? ShaderFetchSlots(lookup.pixelShader,
+                                                         lookup.specConstants)
+                                      : u16(0))));
+#endif
   } else if (!s.current_pso) {
     // Clean dirty bits but no PSO bound: the first draw after a command list
     // reset that lost the force-dirty.

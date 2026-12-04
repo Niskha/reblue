@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -94,6 +95,27 @@ struct SlotIndices {
 void Sanitize(SlotIndices &indices, uint32_t texture_count,
               uint32_t sampler_count,
               const uint32_t (&null_textures)[kDimensions]);
+
+// The fetch slots a draw's shaders read, a bit per slot. A slot keeps the last
+// texture the game bound to it (as the Xbox 360's GPU does), so a shader that
+// reads two slots still finds the other fourteen holding whatever earlier
+// draws left there; keyed on those, nearly every draw made a new set, and each
+// new set a new 48-texture bind group (110 to 130 a second walking or in
+// cutscenes, which Firefox on D3D12 couldn't free fast enough: its descriptor
+// heap filled and the device was lost). Blanking the slots the shaders don't
+// read lets draws with the same real textures share a set.
+inline constexpr uint16_t kAllSlots = 0xFFFF;
+
+// The slots a WGSL module declares: a texture binding (0-47, any dimension) in
+// texture_group or a sampler binding (0-15) in sampler_group marks its slot.
+// XenosRecomp's modules declare only what they read (dxc drops the rest), so
+// this is what the shader reads. Text that isn't a module marks nothing.
+uint16_t DeclaredSlots(std::string_view wgsl, uint32_t texture_group,
+                       uint32_t sampler_group);
+
+// Every slot outside `slots` binds its dimension's null texture and sampler 0.
+void KeepSlots(SlotIndices &indices, uint16_t slots,
+               const uint32_t (&null_textures)[kDimensions]);
 
 // What a cached set holds: every index with its generation, so a set naming an
 // index set to something else since is never found again.

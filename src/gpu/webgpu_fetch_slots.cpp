@@ -24,6 +24,67 @@ void Sanitize(SlotIndices &indices, uint32_t texture_count,
   }
 }
 
+namespace {
+
+// A decimal number at text[pos] (at most 6 digits), moving pos past it.
+bool ReadNumber(std::string_view text, size_t &pos, uint32_t &value) {
+  size_t digits = 0;
+  value = 0;
+  while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
+    if (++digits > 6)
+      return false;
+    value = value * 10 + uint32_t(text[pos] - '0');
+    ++pos;
+  }
+  return digits > 0;
+}
+
+bool ReadLiteral(std::string_view text, size_t &pos, std::string_view literal) {
+  if (text.substr(pos, literal.size()) != literal)
+    return false;
+  pos += literal.size();
+  return true;
+}
+
+} // namespace
+
+uint16_t DeclaredSlots(std::string_view wgsl, uint32_t texture_group,
+                       uint32_t sampler_group) {
+  // naga writes each resource as "@group(G) @binding(B)" before its var.
+  constexpr std::string_view kGroup = "@group(";
+  uint16_t slots = 0;
+  for (size_t at = wgsl.find(kGroup); at != std::string_view::npos;
+       at = wgsl.find(kGroup, at + 1)) {
+    size_t pos = at + kGroup.size();
+    uint32_t group = 0;
+    uint32_t binding = 0;
+    if (!ReadNumber(wgsl, pos, group) || !ReadLiteral(wgsl, pos, ")"))
+      continue;
+    while (pos < wgsl.size() && (wgsl[pos] == ' ' || wgsl[pos] == '\n' ||
+                                 wgsl[pos] == '\t' || wgsl[pos] == '\r'))
+      ++pos;
+    if (!ReadLiteral(wgsl, pos, "@binding(") || !ReadNumber(wgsl, pos, binding) ||
+        !ReadLiteral(wgsl, pos, ")"))
+      continue;
+    if (group == texture_group && binding < kDimensions * kSlots)
+      slots |= uint16_t(1u << (binding % kSlots));
+    else if (group == sampler_group && binding < kSlots)
+      slots |= uint16_t(1u << binding);
+  }
+  return slots;
+}
+
+void KeepSlots(SlotIndices &indices, uint16_t slots,
+               const uint32_t (&null_textures)[kDimensions]) {
+  for (uint32_t i = 0; i < kSlots; ++i) {
+    if (slots & (1u << i))
+      continue;
+    for (uint32_t d = 0; d < kDimensions; ++d)
+      indices.textures[d][i] = null_textures[d];
+    indices.samplers[i] = 0;
+  }
+}
+
 SetKey MakeKey(const SlotIndices &indices,
                const RecordingDescriptorSet &textures,
                const RecordingDescriptorSet &samplers) {

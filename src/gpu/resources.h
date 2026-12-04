@@ -169,6 +169,9 @@ struct GuestShader {
   // Spec constant shaders link a distinct RenderShader per masked
   // g_SpecConstants() value. 'shader' above is the mask-0 / hcg-HLSL variant.
   std::unordered_map<u32, std::unique_ptr<plume::RenderShader>> linkedShaders;
+  // WebGPU: the fetch slots each linked variant's module declares, by the same
+  // masked value (ShaderFetchSlots).
+  std::unordered_map<u32, u16> linkedFetchSlots;
 
   GuestShader() = default;
   explicit GuestShader(ResourceType t) : type(t) {}
@@ -246,6 +249,10 @@ GuestShader *CreateShader(const be_u32 *function, ResourceType type);
 // spec constant ones are DXC-linked per masked value into linkedShaders.
 // nullptr on failure.
 plume::RenderShader *GetOrLinkShader(GuestShader *shader, u32 specConstants);
+// WebGPU: the fetch slots (a bit each) the shader's variant for specConstants
+// reads, once GetOrLinkShader has linked it; all 16 for anything else (a
+// replaced or host shader, a variant not linked yet, other backends).
+u16 ShaderFetchSlots(GuestShader *shader, u32 specConstants);
 
 // By microcode hash (== ShaderCacheEntry::hash). nullptr if not yet created.
 GuestShader *FindGuestShaderByHash(u64 hash);

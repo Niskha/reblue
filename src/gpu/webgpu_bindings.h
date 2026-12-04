@@ -45,7 +45,13 @@ plume::RenderDescriptorSetDesc FetchSamplerSetDesc();
 // Binds groups 1 and 2 for a guest draw from the shared constants' texture and
 // sampler indices. An index past the heap binds that dimension's null texture
 // (or the default sampler).
+// Only the slots of the last UseFetchSlots are bound as the game set them; the
+// rest bind the null textures (gpu/webgpu_fetch_slots.h, KeepSlots).
 void BindFetchSlots(VideoState &s, const SharedConstants &shared);
+
+// The fetch slots the pipeline drawn with from now on reads (a bit each: its
+// shaders' ShaderFetchSlots), for BindFetchSlots.
+void UseFetchSlots(u16 slots);
 
 // Binds groups 1 and 2 for a host pass (copy, resolve, present) whose shader
 // reads one source texture and sampler in slot 0.
