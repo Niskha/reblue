@@ -532,6 +532,7 @@ void MenuMouse::BeginFrame() {
 
   const AnimeMenu focusedMenu = focusedMenu_;
   const CommandSelectTask focusedSelect = focusedSelect_;
+  lastFocusedMenu_ = focusedMenu;
   focusedMenu_.Reset();
   focusedSelect_.Reset();
 

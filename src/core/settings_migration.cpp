@@ -23,6 +23,7 @@
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 
+#include "core/bind_defaults.h"
 #include "core/cvar_table.h"
 #include "core/logging.h"
 #include "core/toml_file.h"
@@ -32,7 +33,7 @@
 namespace bd {
 namespace {
 
-constexpr i32 kConfigVersion = 4;
+constexpr i32 kConfigVersion = 5;
 
 struct Step {
   i32 version;
@@ -73,13 +74,31 @@ void PreserveUngatedPostAndReflections() {
           std::to_string(static_cast<i32>(gpu::ReflectionQuality::High)));
 }
 
+// Browser builds before 2026-12-03 set the pad buttons to the native layout, and each save wrote it
+// into the file (core/bind_defaults.h), where it outranks the browser layout: a player had A on
+// Ctrl+Space. A button still exactly what those builds set gets today's browser default; one the
+// player changed is kept. SaveConfig then leaves it out of the file. Nothing to do natively.
+void ReplaceOldBrowserBinds() {
+  if (!binds::kBrowser)
+    return;
+  for (const binds::StaleBind &stale : binds::kBrowserLayoutBefore20261203) {
+    rex::SettingBase *setting = FindSetting(stale.setting);
+    if (!setting || setting->GetLayer() <= rex::SettingLayer::kTitle || setting->GetText() != stale.saved)
+      continue;
+    if (CvarSet(stale.setting, stale.now))
+      REXBD_INFO("config: {} was {}, the old layout's; now {}", stale.setting, stale.saved, stale.now);
+  }
+}
+
 // Version 3 moved every key into a [scope] table. RewriteFile carries the file
 // itself, so no registry step exists for it.
 constexpr Step kSteps[] = {
     {1, "window size split from render resolution",
      SplitWindowSizeFromResolution},
     {2, "post and reflection cost held at what it was",
-     PreserveUngatedPostAndReflections}};
+     PreserveUngatedPostAndReflections},
+    {5, "browser builds: the pad buttons' old native layout replaced",
+     ReplaceOldBrowserBinds}};
 
 constexpr std::string_view kReblueBareKeys[] = {"profile", "config_version",
                                                 "no_installer"};

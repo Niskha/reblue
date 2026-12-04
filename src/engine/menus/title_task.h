@@ -52,4 +52,8 @@ public:
   void ClearChild();
 };
 
+// The walk into a save at boot (bd.boot_slot), ticked from the pad poll: browser builds only, a
+// no-op elsewhere (title_menu.cpp).
+void TickBootWalk();
+
 } // namespace bd::engine

@@ -106,6 +106,10 @@ public:
               "Skip the first-run installer, error out if no install is "
               "configured");
 
+  REX_SETTING(i32, boot_slot, 0,
+              "Browser builds: the save slot (1-30) the title loads by itself, as the "
+              "homepage's START asks; 0 starts at the title.",
+              rex::kInitOnly, rex::kNoSave);
   REX_SETTING(bool, devmode, false,
               "Developer mode: debug menu boot, Mindows overlay (hidden until "
               "Ctrl+Alt+M) and debug keyboard input.");

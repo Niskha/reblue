@@ -5,13 +5,19 @@
 #include "core/settings.h"
 
 #include "core/cvar_table.h"
+#include "core/bind_defaults.h"
+#include "core/toml_file.h"
 
 #include "core/build_info.h"
 
 #include <filesystem>
+#include <optional>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include <rex/path_settings.h>
+#include <rex/platform/file.h>
 #include <rex/settings_registry.h>
 #include <rex/title.h>
 
@@ -48,8 +54,33 @@ bool CvarReset(std::string_view name) {
   return rex::GetSettingsRegistry().Reset(name).has_value();
 }
 
+// The registry saves every setting whose text differs from the SDK's compiled default, which every
+// pad button this game sets at the title layer does (core/bind_defaults.h): a file holding them keeps
+// the layout of the day over every later default. A button still at this build's default is dropped
+// from the file again, so the next layout reaches the player and a key they chose stays.
 rex::Result<void> SaveConfig(const std::filesystem::path &file) {
-  return rex::GetSettingsRegistry().Save(file);
+  if (auto saved = rex::GetSettingsRegistry().Save(file); !saved)
+    return saved;
+  std::optional<toml::table> loaded = LoadTOML(file);
+  toml::table *hid = loaded ? (*loaded)["hid"].as_table() : nullptr;
+  if (!hid)
+    return {};
+  std::vector<std::string> defaults;
+  for (auto &&[key, node] : *hid) {
+    const std::string setting = "hid." + std::string(key.str());
+    const std::optional<std::string> text = node.value<std::string>();
+    if (text && binds::IsDefault(setting, *text, binds::kBrowser))
+      defaults.emplace_back(key.str());
+  }
+  if (defaults.empty())
+    return {};
+  for (const std::string &key : defaults)
+    hid->erase(key);
+  if (hid->empty())
+    loaded->erase("hid");
+  std::ostringstream text;
+  text << *loaded;
+  return rex::platform::WriteHostFile(file, text.str());
 }
 
 namespace cvars {

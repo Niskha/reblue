@@ -51,6 +51,7 @@
 #include "core/i18n.h"
 #include "core/logging.h"
 #include "core/settings.h"
+#include "core/bind_defaults.h"
 #include "core/settings_migration.h"
 #include "engine/engine.h"
 #include "generated/reblue_init.h"
@@ -333,45 +334,12 @@ rex::Result<void> ReblueApp::OnConfigure(rex::SettingsRegistry &settings) {
   // key stays what they chose. Cancel rides on RMB the way confirm rides on
   // LMB, and Q pairs with E on the other shoulder so the shop pager and the
   // leader cycle stay reachable.
-  struct BindDefault {
-    const char *setting;
-    const char *value;
-  };
   // Browser builds take the layout of the binding layer's own browser defaults (engine/input/
   // actions.cpp: E or the left button is A, Tab is Y, Q and R the shoulders), so a key means the
-  // same button whichever layer reads it.
-  constexpr BindDefault kBindDefaults[] = {
-#if defined(__EMSCRIPTEN__)
-      {"hid.keybind_a", "E,LMB"},
-      {"hid.keybind_b", "RMB,Escape,Backspace"},
-      {"hid.keybind_x", "Space"},
-      {"hid.keybind_y", "Tab"},
-      {"hid.keybind_left_trigger", "Z,MMB"},
-      {"hid.keybind_right_trigger", "F"},
-      {"hid.keybind_left_shoulder", "Q"},
-      {"hid.keybind_right_shoulder", "R"},
-      {"hid.keybind_back", "End"},
-#else
-      {"hid.keybind_a", "LMB,Ctrl+Space"},
-      {"hid.keybind_b", "RMB,Escape"},
-      {"hid.keybind_x", "Space"},
-      {"hid.keybind_y", "C"},
-      {"hid.keybind_left_trigger", "Z"},
-      {"hid.keybind_right_trigger", "F"},
-      {"hid.keybind_left_shoulder", "E"},
-      {"hid.keybind_right_shoulder", "Q"},
-      {"hid.keybind_back", "Tab"},
-#endif
-      {"hid.keybind_lstick_up", "W"},
-      {"hid.keybind_lstick_down", "S"},
-      {"hid.keybind_lstick_left", "A"},
-      {"hid.keybind_lstick_right", "D"},
-      {"hid.keybind_lstick_press", "K"},
-      {"hid.keybind_rstick_press", "L"},
-      {"hid.keybind_start", "M"},
-  };
-  for (const auto &bind : kBindDefaults)
-    title(bind.setting, bind.value);
+  // same button whichever layer reads it. The table, and the old values a browser profile may hold,
+  // are in core/bind_defaults.h.
+  for (const auto &bind : bd::binds::kPadBindDefaults)
+    title(bind.setting, bd::binds::kBrowser ? bind.browser : bind.native);
 
   // The profile comes from the command line, before any config file is read,
   // so a stale key in a profile toml can never override the launcher's choice.

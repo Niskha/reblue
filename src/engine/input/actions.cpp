@@ -50,6 +50,10 @@ constexpr OwnerMask kInEvent = LiveIn(O::Event);
 //   title's voice language takes no key (a pad's X only): it is a row of Config's Gameplay page,
 //   and rarely changed.
 //   Holding A skips a cutscene as START does (engine/input/input_hints.cpp).
+//   The mecha (Mechat) follows the same layout: E (A, with Space and the left button) fires the machine
+//   gun, F or the right button the missile, Q and R (the shoulders) turn, WASD aims.
+//   The quick-time minigames keep Q and C for their X and Y: Space, the browser's X elsewhere, confirms
+//   there (A), so it can't be X too.
 #if defined(__EMSCRIPTEN__)
 #define BD_KEYS(browser, native) browser
 #else
@@ -175,13 +179,13 @@ constexpr ActionDesc kDescs[kActionCount] = {
 
     {"machine_gun", "settings.pad.machine_gun", ActionContext::Mechat,
      kInMechat, ActionKind::Mapped, 0, -1, AxisPair::None,
-     "Space,LMB,PadA"},
+     BD_KEYS("E,Space,LMB,PadA", "Space,LMB,PadA")},
     {"missile", "settings.pad.missile", ActionContext::Mechat, kInMechat,
      ActionKind::Mapped, 1, -1, AxisPair::None, "F,RMB,PadB"},
     {"turn_left", "settings.pad.turn_left", ActionContext::Mechat, kInMechat,
-     ActionKind::Mapped, 3, -1, AxisPair::None, "E,PadLB,PadLT"},
+     ActionKind::Mapped, 3, -1, AxisPair::None, BD_KEYS("Q,PadLB,PadLT", "E,PadLB,PadLT")},
     {"turn_right", "settings.pad.turn_right", ActionContext::Mechat,
-     kInMechat, ActionKind::Mapped, 4, -1, AxisPair::None, "Q,PadRB,PadRT"},
+     kInMechat, ActionKind::Mapped, 4, -1, AxisPair::None, BD_KEYS("R,PadRB,PadRT", "Q,PadRB,PadRT")},
     {"aim", "settings.pad.aim", ActionContext::Mechat, kInMechat,
      ActionKind::Mapped, -1, -1, AxisPair::Left, "W,S,A,D,LStick"},
 

@@ -9,14 +9,19 @@
 #include <array>
 #include <string_view>
 
+#include "core/cvar_table.h"
 #include "core/i18n.h"
 #include "core/logging.h"
 #include <rex/app/app.h>
 #include "engine/d2anime/anime_input.h"
+#include "engine/d2anime/anime_menu.h"
 #include "engine/d2anime/anime_mouse.h"
 #include "engine/d2anime/d2anime.h"
 #include "engine/game.h"
+#include "engine/events.h"
 #include "engine/game_options.h"
+#include "engine/input/pad_block.h"
+#include "engine/menus/boot_to_save.h"
 #include "engine/language.h"
 #include "engine/menus/config_menu.h"
 #include "engine/menus/title_task.h"
@@ -25,9 +30,11 @@
 #include "engine/sfx.h"
 #include "engine/visual_render.h"
 #include "gpu/gpu.h"
+#include "platform/hid.h"
 #include "ui/ui.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -39,6 +46,7 @@
 #include <rex/ppc/stack.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/string/text.h>
+#include <rex/input_keys.h>
 #include <rex/types.h>
 #include <rex/ppc/midasm.h>
 
@@ -51,6 +59,8 @@ using bd::engine::TitleTaskState;
 REX_IMPORT(__imp__bdColor4fToARGB, Color4fToARGB, u32(u32));
 REX_IMPORT(__imp__bdTextCalcWidth, TextCalcWidth, f64(f64, u32, u32, u32));
 REX_IMPORT(__imp__bdSelectDiscSettings, SelectDiscSettings, u32(u32));
+// The walk into a save sets the Load list's row (TickBootWalk), as camp_access.cpp sets the camp's.
+REX_IMPORT(__imp__AnimeMenu_setSelectedIndex, BootMenuSetSelectedIndex, u32(u32, u32, u32));
 REX_IMPORT(__imp__SequenceHolder_FindSequenceByName, FindSequenceByName,
            u32(u32, u32));
 REX_IMPORT(__imp__bdPushTextPrim, PushText,
@@ -473,8 +483,119 @@ void TitleTaskOnChildComplete_hook(u32 titleVA, u32 childTask) {
 }
 REX_HOOK(TitleTask_OnChildComplete, TitleTaskOnChildComplete_hook);
 
+#if defined(__EMSCRIPTEN__)
+namespace {
+// A game this session put the player in the field (not the title's demo): the title coming back after
+// it is a game left, by the camp's Quit Game or a game over, and a browser goes back to the homepage
+// for that, as the title's exit and the config menu's Quit to Homepage do (Module.onAppExit). The
+// homepage's START picks up from a save.
+std::atomic<bool> g_played_since_title{false};
+
+void WatchForPlay() {
+  static bool subscribed = false;
+  if (subscribed)
+    return;
+  subscribed = true;
+  bd::engine::Events::Subscribe<bd::engine::PlayerSpawned>([](const bd::engine::PlayerSpawned &) {
+    if (!bd::engine::AttractReplaying())
+      g_played_since_title.store(true, std::memory_order_relaxed);
+  });
+}
+// The title reads the pad as the SDK's keyboard driver makes it (XInput), not the binding layer's
+// actions (InputActions::Force reaches the field and the camp, not the title or Load), so the walk
+// below taps keys: the first plain key bound to the pad button, down and then up a moment later, into
+// the SDK's input as a key from the page would come. A key the player rebound is the one tapped.
+class KeyTap {
+public:
+  void Press(std::string_view setting, double now) {
+    Release();
+    key_ = KeyFor(setting);
+    if (key_ == rex::VirtualKey::kNone) {
+      REXBD_WARN("boot: no key bound to {}", setting);
+      return;
+    }
+    Send(rex::InputEvent::Type::kKeyDown);
+    up_at_ = now + kHeldSeconds;
+  }
+  void Tick(double now) {
+    if (key_ != rex::VirtualKey::kNone && now >= up_at_)
+      Release();
+  }
+
+private:
+  // Long enough for the game to read it held at 30 ticks a second, short of a repeat.
+  static constexpr double kHeldSeconds = 0.1;
+
+  static rex::VirtualKey KeyFor(std::string_view setting) {
+    const std::string text = bd::CvarGet(setting);
+    size_t at = 0;
+    while (at <= text.size()) {
+      const size_t comma = std::min(text.find(',', at), text.size());
+      const std::string_view token = std::string_view(text).substr(at, comma - at);
+      at = comma + 1;
+      if (token.empty() || token.find('+') != std::string_view::npos)
+        continue;  // a chord: tapping its key alone wouldn't press the button
+      const rex::VirtualKey key = bd::platform::HID().ParseVirtualKey(token);
+      if (key != rex::VirtualKey::kNone && key != rex::VirtualKey::kLButton &&
+          key != rex::VirtualKey::kRButton && key != rex::VirtualKey::kMButton)
+        return key;
+    }
+    return rex::VirtualKey::kNone;
+  }
+  void Send(rex::InputEvent::Type type) {
+    rex::InputEvent event;
+    event.type = type;
+    event.key = key_;
+    bd::platform::HID().OnInputEvent(event);
+  }
+  void Release() {
+    if (key_ == rex::VirtualKey::kNone)
+      return;
+    Send(rex::InputEvent::Type::kKeyUp);
+    key_ = rex::VirtualKey::kNone;
+  }
+
+  rex::VirtualKey key_ = rex::VirtualKey::kNone;
+  double up_at_ = 0;
+};
+
+constexpr u32 kScrollToShow = 1;  // as camp_access.cpp passes: scroll the row into view
+
+// What the title showed when it last updated, for the walk into a save below. The title stops
+// updating once Load is chosen (the Load screen runs in its place), so the walk ticks from the pad
+// poll (TickBootWalk) and takes a title gone quiet after Load was chosen for the Load screen.
+struct TitleSeen {
+  double at = -1;
+  u32 state = 0;
+  bool child = false;
+  bool saves = false;
+  u32 address = 0;
+};
+TitleSeen g_title_seen;
+
+double SteadySeconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bd::engine::boot::Walk &BootWalk() {
+  static bd::engine::boot::Walk walk(bd::cvars::Get().boot_slot.Get());
+  return walk;
+}
+} // namespace
+#endif
+
 void TitleTaskUpdate_hook(u32 titleVA) {
   bd::engine::TitleTask title(titleVA);
+
+#if defined(__EMSCRIPTEN__)
+  WatchForPlay();
+  if (g_played_since_title.exchange(false, std::memory_order_relaxed)) {
+    REXBD_INFO("back at the title after a game: to the homepage");
+    rex::app::RequestShutdown(0);
+    return;
+  }
+  g_title_seen = {SteadySeconds(), static_cast<u32>(title.State()), title.HasChild(), title.HasSaveData(), titleVA};
+#endif
 
   // Resolve the built-in "DebugMenu" sequence id once. Only registered when
   // debugMenuBoot was set at boot (devmode), so 0 keeps the row hidden.
@@ -508,3 +629,54 @@ void TitleTaskUpdate_hook(u32 titleVA) {
   TitleTaskUpdate(titleVA);
 }
 REX_HOOK(TitleTask_Update, TitleTaskUpdate_hook);
+
+// The homepage's START with a save (bd.boot_slot, engine/menus/boot_to_save.h): the title's own way
+// into that save, walked by tapping its keys, every pad poll. Once a run: the title after a game
+// sends the page home (TitleTask_Update).
+void bd::engine::TickBootWalk() {
+#if defined(__EMSCRIPTEN__)
+  using bd::engine::boot::Press;
+  using bd::engine::boot::Screen;
+  static KeyTap tap;
+  bd::engine::boot::Walk &walk = BootWalk();
+  const double now = SteadySeconds();
+  tap.Tick(now);
+  if (walk.Done())
+    return;
+  // The title updates every tick while it shows; a quarter second without is a title gone.
+  constexpr double kTitleGone = 0.25;
+  const TitleSeen &seen = g_title_seen;
+  const bool live = seen.at >= 0 && now - seen.at < kTitleGone;
+  Screen screen = Screen::Other;
+  if (live && seen.state == static_cast<u32>(TitleTaskState::Menu))
+    screen = Screen::Menu;
+  else if (live && seen.state < static_cast<u32>(TitleTaskState::Menu))
+    screen = Screen::PressStart;
+  else if (!live && seen.at >= 0)
+    screen = Screen::Load;
+  switch (walk.Next(screen, seen.saves, now)) {
+  case Press::Confirm:
+    tap.Press("hid.keybind_a", now);
+    break;
+  case Press::SelectRow: {
+    const bd::engine::AnimeMenu list = bd::engine::MenuMouse::Get().LastFocusedMenu();
+    const int row = walk.Slot() - 1;
+    if (list && row < list.EntryCount()) {
+      BootMenuSetSelectedIndex(list.Address(), static_cast<u32>(row), kScrollToShow);
+    } else {
+      REXBD_WARN("boot: the Load list has no row {}", row + 1);
+    }
+    break;
+  }
+  case Press::LoadRow:
+    if (!live)
+      break;
+    REXBD_INFO("boot: loading slot {} from the title", walk.Slot());
+    bd::engine::TitleTask(seen.address).SetCursor(0);
+    tap.Press("hid.keybind_a", now);
+    break;
+  case Press::None:
+    break;
+  }
+#endif
+}

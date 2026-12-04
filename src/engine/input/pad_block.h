@@ -47,4 +47,8 @@ struct PadLogRecord_t {
 };
 static_assert(sizeof(PadLogRecord_t) == kPadLogRecordSize);
 
+// Whether the title's idle demo is replaying recorded input now (the attract mode's replay), when
+// what happens on screen is no player's.
+bool AttractReplaying();
+
 } // namespace bd::engine

@@ -47,6 +47,9 @@ public:
   // hook.
   bool MenuOwnsInput() const;
 
+  // The menu that had input focus last frame (the one a D-pad press went to), null for none.
+  AnimeMenu LastFocusedMenu() const { return lastFocusedMenu_; }
+
   void UpdateMouseLook();
 
   // Whether the pointer, rather than the pad, currently owns the cursor. The
@@ -134,6 +137,7 @@ private:
   // One slot per widget so a popup over a list cannot lose its candidate to
   // whichever hook ran second. A command select wins the frame, being modal.
   AnimeMenu focusedMenu_;
+  AnimeMenu lastFocusedMenu_;
   CommandSelectTask focusedSelect_;
   AnimeMenu pendingMenu_;
   int pendingIndex_ = -1;

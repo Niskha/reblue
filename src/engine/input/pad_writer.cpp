@@ -14,6 +14,7 @@
 #include "engine/input/binding_registry.h"
 #include "engine/input/input_hints.h"
 #include "engine/menus/camp_access.h"
+#include "engine/menus/title_task.h"
 #include "engine/input/button_map.h"
 #include "engine/input/input_sources.h"
 #include "engine/input/pad_block.h"
@@ -232,11 +233,14 @@ void RewriteLastPadLogRecord() {
 
 } // namespace
 
+bool AttractReplaying() { return mem::global_load(addr::kAttractMode) == kAttractReplay; }
+
 } // namespace bd::engine
 
 REX_DETOUR(bdPadInputPoll, void, ()) {
   const bool route = bd::cvars::Get().input_bindings.Get();
   original();
+  bd::engine::TickBootWalk();
   bd::engine::WritePadZero(route);
   bd::engine::RewriteLastPadLogRecord();
 }
