@@ -837,6 +837,8 @@ bindings.label.us = "Input Bindings"
 
 camera.label.us = "@game:cfg_str/CFG_S0032|Camera"
 camera_speed.label.us = "Camera Speed"
+mouse_camera_follow.label.us = "Mouse Camera Follow"
+mouse_camera_follow.desc.us = "Off: while you turn the mouse, the camera turns exactly as far as the mouse moves, and follows you as before once it rests. On: the original camera, which keeps swinging as you run, so mouse turns go further one way than the other."
 [settings.pad]
 type_a.us = "@game:cfg_str/CFG_S0057|Type A"
 type_b.us = "@game:cfg_str/CFG_S0058|Type B"

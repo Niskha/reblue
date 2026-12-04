@@ -16,11 +16,14 @@
 #include <rex/types.h>
 
 #include "core/cvar_table.h"
+#include "core/guest_global.h"
+#include "core/memory_helpers.h"
 #include "engine/config.h"
 #include "engine/field_camera.h"
 #include "engine/frame_clock.h"
 #include "engine/frame_interp.h"
 #include "engine/game.h"
+#include "engine/mouse_heading.h"
 #include "engine/input/action_state.h"
 #include "engine/input/input_sources.h"
 #include "engine/object.h"
@@ -30,6 +33,13 @@
 #include "platform/platform.h"
 
 namespace bd::engine {
+
+namespace addr {
+// The game's frame counter, which the field camera's recentring compares its tick with
+// (bdFieldCameraStickUpdate: lis r11,-32035; lwz r11,-26172(r11)).
+REX_GUEST_GLOBAL(be_u32, kFieldFrame, 0x82DC99C4);
+} // namespace addr
+
 namespace {
 
 struct GameCamera_t {
@@ -183,6 +193,59 @@ class FieldCamera : public Object {
 public:
   explicit FieldCamera(u32 address) : Object(address) {}
 
+  // The heading the eye looks along, from above (radians: the angle TurnEye turns), or false when
+  // there is no camera or the eye is straight above its target.
+  bool View(f32 &out) const {
+    const auto *self = Self<GameCamera_t>();
+    if (!self)
+      return false;
+    const f32 x = static_cast<f32>(self->eye[0]) - static_cast<f32>(self->lookTarget[0]);
+    const f32 z = static_cast<f32>(self->eye[2]) - static_cast<f32>(self->lookTarget[2]);
+    if (!(x * x + z * z > 1e-6f))
+      return false;
+    out = std::atan2(x, z);
+    return true;
+  }
+
+  // Ends a camera move: the eye gliding to a set place over set ticks, during which the original
+  // camera takes no turns from the stick or the mouse. A turn ends a move marked cancelable when no
+  // script is running (as the original stick does). A mouse turn that holds its heading
+  // (engine/mouse_heading.h) ends any move while the player has control: the glides an area starts
+  // as the player runs (measured in Talta: one began a second into a run toward the exit) dropped
+  // mouse turns, and the area's script counts as running throughout. The area starts its glide
+  // again once the mouse rests. Events take the player's control, and mouse look with it, so their
+  // moves are left alone.
+  enum class Moves { Cancelable, All };
+  void CancelMove(Moves which) const {
+    auto *self = Self<GameCamera_t>();
+    if (!self || (static_cast<u32>(self->scriptedMove) == 0 && static_cast<u32>(self->scriptedMoveCancelable) == 0))
+      return;
+    if (which == Moves::Cancelable && (static_cast<u32>(self->scriptedMoveCancelable) == 0 || ScriptBusy()))
+      return;
+    self->scriptedMoveCancelable = 0u;
+    self->scriptedMove = 0u;
+    self->scriptedMoveFlag = 0u;
+  }
+
+  // Whether the player may turn it now: not locked, not stick-disabled, not in a script's move.
+  bool Steerable() const {
+    const auto *self = Self<GameCamera_t>();
+    return self && static_cast<u32>(self->locked) == 0 && static_cast<u32>(self->stickDisabled) == 0 &&
+           static_cast<u32>(self->scriptedMove) == 0;
+  }
+
+  // Whether the camera is recentring behind the player (the reset button, or a script): each tick
+  // the stick update writes the frame it ran in while recentring, two frames back once it stops.
+  bool Recentring() const {
+    const auto *self = Self<GameCamera_t>();
+    return self && static_cast<u32>(self->realignTick) == mem::global_load(addr::kFieldFrame);
+  }
+
+  void TurnHeading(f32 yaw) const {
+    if (auto *self = Self<GameCamera_t>())
+      TurnEye(*self, yaw, 0.0f);
+  }
+
   u32 StickActivity() const {
     const auto *self = Self<GameCamera_t>();
     return self ? static_cast<u32>(self->stickActivity) : 0;
@@ -197,12 +260,7 @@ public:
 
     const bool moved = dx != 0.0f || dy != 0.0f;
     if (moved) {
-      if (static_cast<u32>(self->scriptedMoveCancelable) != 0 &&
-          !ScriptBusy()) {
-        self->scriptedMoveCancelable = 0u;
-        self->scriptedMove = 0u;
-        self->scriptedMoveFlag = 0u;
-      }
+      CancelMove(Moves::Cancelable);
       self->stickActivity = std::min(activityBefore + 1, kStickActivityMax);
     }
     if (static_cast<u32>(self->scriptedMove) != 0)
@@ -244,6 +302,8 @@ public:
 
 bool g_pitchHeld = false;
 std::chrono::steady_clock::time_point g_lastLook;
+camera::HeadingHold g_heading;
+camera::CameraTurner g_turner;
 
 void MouseLook(u32 camera, u32 activityBefore) {
   const auto now = std::chrono::steady_clock::now();
@@ -271,14 +331,40 @@ void MouseLook(u32 camera, u32 activityBefore) {
     g_pitchHeld = false;
   if (!enabled) {
     PublishLook(false, {});
+    g_heading.Drop();
     return;
   }
 
   const FieldCamera cam(camera);
+  // While the mouse turns the camera, the swing it made on its own since last tick comes out first
+  // (engine/mouse_heading.h), unless something else is turning it: recentring (the button starts
+  // it), the stick, or a script (which takes the player's control).
+  const bool stickTurning =
+      actions.Axis(AxisPair::Right, 0) != 0.0f || actions.Axis(AxisPair::Right, 1) != 0.0f;
+  g_turner.Tick(dx != 0.0f || dy != 0.0f, stickTurning);
+  const bool recentring = cam.Recentring() || actions.Pressed(Action::ResetCamera);
+  const bool holdWanted = !bd::cvars::Get().mouse_camera_follow.Get() && g_turner.Mouse() && !recentring;
+  if (holdWanted)
+    cam.CancelMove(FieldCamera::Moves::All);
+  const bool hold = holdWanted && cam.Steerable();
+  f32 view = 0.0f;
+  if (hold && cam.View(view)) {
+    const f32 back = g_heading.Correction(view);
+    if (back != 0.0f)
+      cam.TurnHeading(back);
+  } else {
+    g_heading.Drop();
+  }
+
   LookTurn turn;
-  PublishLook(cam.Look(dx, dy, activityBefore, g_pitchHeld, turn), turn);
+  const bool live = cam.Look(dx, dy, activityBefore, g_pitchHeld, turn);
+  PublishLook(live, turn);
   if (dy != 0.0f)
     g_pitchHeld = true;
+  if (hold && live && cam.View(view))
+    g_heading.Settle(view);
+  else
+    g_heading.Drop();
 }
 
 } // namespace

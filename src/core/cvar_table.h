@@ -277,6 +277,13 @@ public:
               "the disc ships.",
               rex::Range{bd::engine::kCameraSpeedMin,
                          bd::engine::kCameraSpeedMax});
+  // Off (the default): while the mouse turns the field camera, its own swing and glides pause, so a
+  // turn goes exactly as far as the mouse moves (engine/mouse_heading.h); at rest the camera follows
+  // the player as ever. On: the original camera throughout, under which a mouse turn while running
+  // goes further one way than the other, or is lost while the camera glides.
+  REX_SETTING(bool, mouse_camera_follow, false,
+              "Mouse look: keep the field camera's own swing and glides while the mouse turns it, as "
+              "the original does. Off, a mouse turn goes exactly as far as the mouse moves.");
 
   REX_SETTING(i32, opt_msg_speed, 2,
               "Text display speed: 0 slow, 1 normal, 2 fast, 3 very fast.");
