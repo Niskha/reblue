@@ -6,6 +6,7 @@
  *            See LICENSE file in the project root for full license text.
  */
 #include "gpu/constant_buffers.h"
+#include "gpu/constant_groups.h"
 
 #include <algorithm>
 #include <bit>
@@ -88,9 +89,15 @@ struct ConstantShadow {
 // quarters of the PS ones repeat the block before byte for byte (the engine sets registers to what
 // they hold), and in a browser every upload is bytes copied twice more and written to the GPU on the
 // page's thread: a repeat keeps the bound block instead (Fresco Villa, 2026-12-03).
+//
+// current: the bytes equal the block as of the last upload call (it bound them, or found them equal), so
+// the next call need compare only the groups the engine wrote since (ConstantGroupsEqual). Cleared when
+// a call can't bind its block. pinned: the bytes hold PinScreenUVScaleReg's pin (PS only).
 struct BoundBlock {
   alignas(16) u8 bytes[kConstantBlockBytes];
   bool bound = false;
+  bool current = false;
+  bool pinned = false;
 };
 
 struct UploadState {
@@ -281,17 +288,21 @@ namespace {
 // bdCameraRender writers, and this catches blur draws those writers miss.
 constexpr u32 kScreenUVScaleRegByteOffset = 50 * 16;
 constexpr u64 kBDBlurPSHash = 0xD94E164866C3B9BCull;
+constexpr float kScreenUVScalePin[2] = {0.5f, 0.5f};
+
+bool ScreenUVScalePinned() {
+  return bd::gpu::ShaderHash(bd::gpu::state().pipelineState.pixelShader) == kBDBlurPSHash;
+}
+
 void PinScreenUVScaleReg(u8 *block) {
-  const auto *ps = bd::gpu::state().pipelineState.pixelShader;
-  if (bd::gpu::ShaderHash(ps) == kBDBlurPSHash) {
-    auto *reg = reinterpret_cast<float *>(block + kScreenUVScaleRegByteOffset);
-    reg[0] = 0.5f;
-    reg[1] = 0.5f;
-  }
+  if (ScreenUVScalePinned())
+    std::memcpy(block + kScreenUVScaleRegByteOffset, kScreenUVScalePin, sizeof(kScreenUVScalePin));
 }
 
 // The pending masks hold one bit per 4-register group, c0 to c3 in the top bit.
-constexpr u32 kGroupBytes = 4 * 16;
+constexpr u32 kGroupBytes = static_cast<u32>(bd::gpu::kConstantGroupBytes);
+static_assert(kScreenUVScaleRegByteOffset / kGroupBytes ==
+              (kScreenUVScaleRegByteOffset + sizeof(kScreenUVScalePin) - 1) / kGroupBytes);
 
 void RefreshShadow(ConstantShadow &shadow, u32 block_guest, u64 groups) {
   if (!shadow.valid) {
@@ -314,17 +325,24 @@ ConstantAllocation UploadVertexShaderConstants(u32 device_guest, u64 groups) {
   auto &s = upload_state();
   if (!device_guest)
     return {};
+  // The bound block was the shadow at the last call and the shadow has changed only in groups since.
+  const bool by_groups = s.vsBound.bound && s.vsBound.current && s.vsShadow.valid;
   RefreshShadow(s.vsShadow,
                 device_guest + offsetof(D3DDevice, vsFloatConstants), groups);
   if (s.vsBound.bound &&
-      std::memcmp(s.vsBound.bytes, s.vsShadow.bytes, kConstantBlockBytes) == 0)
+      (by_groups ? bd::gpu::ConstantGroupsEqual(s.vsBound.bytes, s.vsShadow.bytes, groups)
+                 : std::memcmp(s.vsBound.bytes, s.vsShadow.bytes, kConstantBlockBytes) == 0)) {
+    s.vsBound.current = true;
     return {};
+  }
+  s.vsBound.current = false;
   auto alloc = Allocate(s, kConstantBlockBytes, kCBVAlignment);
   if (!alloc.memory)
     return {};
   std::memcpy(alloc.memory, s.vsShadow.bytes, kConstantBlockBytes);
   std::memcpy(s.vsBound.bytes, s.vsShadow.bytes, kConstantBlockBytes);
   s.vsBound.bound = true;
+  s.vsBound.current = true;
   return alloc;
 }
 
@@ -333,20 +351,42 @@ ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups) {
   auto &s = upload_state();
   if (!device_guest)
     return {};
+  const bool by_groups = s.psBound.bound && s.psBound.current && s.psShadow.valid;
   RefreshShadow(s.psShadow,
                 device_guest + offsetof(D3DDevice, psFloatConstants), groups);
+  const bool pinned = ScreenUVScalePinned();
+  if (by_groups) {
+    // The block as it would be uploaded differs from the bound one only in the groups written, and in
+    // the pin's group when the pin is on now or was when the bound block was.
+    u64 check = groups;
+    if (pinned || s.psBound.pinned)
+      check |= bd::gpu::ConstantGroupBit(kScreenUVScaleRegByteOffset / kGroupBytes);
+    const bd::gpu::ConstantPatch pin =
+        pinned ? bd::gpu::ConstantPatch{kScreenUVScaleRegByteOffset, sizeof(kScreenUVScalePin), kScreenUVScalePin}
+               : bd::gpu::ConstantPatch{};
+    if (bd::gpu::ConstantGroupsEqual(s.psBound.bytes, s.psShadow.bytes, check, pin)) {
+      s.psBound.pinned = pinned;
+      return {};
+    }
+  }
   // Built in host memory (the pin edits it), then compared as it would be uploaded.
   std::memcpy(s.psBlock, s.psShadow.bytes, kConstantBlockBytes);
   PinScreenUVScaleReg(s.psBlock);
-  if (s.psBound.bound &&
-      std::memcmp(s.psBound.bytes, s.psBlock, kConstantBlockBytes) == 0)
+  if (!by_groups && s.psBound.bound &&
+      std::memcmp(s.psBound.bytes, s.psBlock, kConstantBlockBytes) == 0) {
+    s.psBound.current = true;
+    s.psBound.pinned = pinned;
     return {};
+  }
+  s.psBound.current = false;
   auto alloc = Allocate(s, kConstantBlockBytes, kCBVAlignment);
   if (!alloc.memory)
     return {};
   std::memcpy(alloc.memory, s.psBlock, kConstantBlockBytes);
   std::memcpy(s.psBound.bytes, s.psBlock, kConstantBlockBytes);
   s.psBound.bound = true;
+  s.psBound.current = true;
+  s.psBound.pinned = pinned;
   return alloc;
 }
 
