@@ -564,6 +564,37 @@ void NotifyGameDataBroken(const std::string& url) {
   emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), TellPageBroken, copy);
 }
 
+// A game file's first read (GameFileSource::Hashes), told to the page by its block list's URL
+// (Module.reblueWarm(url), on its main thread), so the page can fetch what the game will read next
+// (web/reblue/warm.mjs, decision 0019). A queued call: the page's thread takes none of the SDK's locks.
+// clang-format off
+EM_JS(void, bd_file_opened_js, (const char* url), {
+  var hook = Module['reblueWarm'];
+  if (typeof hook !== 'function') {
+    return;
+  }
+  try {
+    hook(UTF8ToString(url >>> 0));
+  } catch (e) {
+    err('reblueWarm threw: ' + e);
+  }
+});
+// clang-format on
+
+void TellPageOpened(void* url) {
+  std::unique_ptr<std::string> owned(static_cast<std::string*>(url));
+  bd_file_opened_js(owned->c_str());
+}
+
+void NotifyFileOpened(const std::string& list_url) {
+  auto* copy = new std::string(list_url);
+  if (emscripten_is_main_runtime_thread()) {
+    TellPageOpened(copy);
+    return;
+  }
+  emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), TellPageOpened, copy);
+}
+
 // Counts this request among those retrying while it lives, from its first failure.
 class RetryingRequest {
  public:
@@ -797,6 +828,10 @@ class GameFileSource {
   const BlockHashes* Hashes(uint64_t offset, size_t length, BlockCache* cache, BlockRunFetchFn& fetch) {
     std::lock_guard lock(mutex_);
     if (!loaded_) {
+      if (!told_page_) {
+        told_page_ = true;
+        NotifyFileOpened(list_url_);
+      }
       const uint64_t bytes = HashBlockCount(size_) * kDigestBytes;
       auto list_job = std::make_shared<ListJob>();
       ListThread().Post([list_job, url = list_url_, bytes] {
@@ -893,6 +928,7 @@ class GameFileSource {
   ReloadBudget reloads_;
   std::mutex mutex_;
   bool loaded_ = false;  // hashes_ is set and no longer changes
+  bool told_page_ = false;  // the page was told of the first read (NotifyFileOpened), once
   BlockHashes hashes_;
 };
 
