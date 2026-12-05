@@ -33,7 +33,7 @@
 namespace bd {
 namespace {
 
-constexpr i32 kConfigVersion = 5;
+constexpr i32 kConfigVersion = 6;
 
 struct Step {
   i32 version;
@@ -90,6 +90,28 @@ void ReplaceOldBrowserBinds() {
   }
 }
 
+// Version 5 replaced the old layout's hid.keybind_* values but not the binding layer's entries copied
+// from them, so A's actions kept Ctrl+Space and lost E (binds::SeededFromOldLayout). Each bind.* entry
+// that is still that copy goes back to its action's default; SaveConfig then leaves it out of the file.
+// Nothing to do natively.
+void ResetBindsSeededFromOldLayout() {
+  if (!binds::kBrowser)
+    return;
+  for (rex::SettingBase *setting : rex::GetSettingsRegistry().Enumerate("bind")) {
+    const std::string_view name = setting->GetName();
+    if (!name.starts_with("bind.") || setting->GetLayer() <= rex::SettingLayer::kTitle)
+      continue;
+    const std::string text = setting->GetText();
+    const binds::StaleBind *stale = binds::SeededFromOldLayout(text);
+    if (!stale)
+      continue;
+    if (auto reset = setting->Reset(); reset)
+      REXBD_INFO("config: {} was {}, copied from the old layout's {}; now its default", name, text, stale->setting);
+    else
+      REXBD_WARN("config: {} kept {}: {}", name, text, reset.error().message);
+  }
+}
+
 // Version 3 moved every key into a [scope] table. RewriteFile carries the file
 // itself, so no registry step exists for it.
 constexpr Step kSteps[] = {
@@ -98,7 +120,9 @@ constexpr Step kSteps[] = {
     {2, "post and reflection cost held at what it was",
      PreserveUngatedPostAndReflections},
     {5, "browser builds: the pad buttons' old native layout replaced",
-     ReplaceOldBrowserBinds}};
+     ReplaceOldBrowserBinds},
+    {6, "browser builds: binds copied from the old layout reset",
+     ResetBindsSeededFromOldLayout}};
 
 constexpr std::string_view kReblueBareKeys[] = {"profile", "config_version",
                                                 "no_installer"};

@@ -362,7 +362,11 @@ ConstantAllocation UploadVertexShaderConstants(u32 device_guest, u64 groups, u32
   if (!alloc.memory)
     return {};
   std::memcpy(alloc.memory, s.vsShadow.bytes, bytes);
-  std::memcpy(s.vsBound.bytes, s.vsShadow.bytes, kConstantBlockBytes);
+  // The bound block differed from the shadow only in the groups written, when it was current.
+  if (by_groups)
+    bd::gpu::CopyConstantGroups(s.vsBound.bytes, s.vsShadow.bytes, groups);
+  else
+    std::memcpy(s.vsBound.bytes, s.vsShadow.bytes, kConstantBlockBytes);
   s.vsBound.written = bytes;
   s.vsBound.bound = true;
   s.vsBound.current = true;
@@ -393,6 +397,21 @@ ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups, u32 
       s.psBound.pinned = pinned;
       return {};
     }
+    // Uploaded from the shadow with the pin written over, as the block would be built, and the bound
+    // block brought up to date by the groups compared: no 4 KB block built and copied twice.
+    s.psBound.current = false;
+    auto alloc = Allocate(s, bytes, kCBVAlignment);
+    if (!alloc.memory)
+      return {};
+    std::memcpy(alloc.memory, s.psShadow.bytes, bytes);
+    if (pinned && kScreenUVScaleRegByteOffset + sizeof(kScreenUVScalePin) <= bytes)
+      std::memcpy(alloc.memory + kScreenUVScaleRegByteOffset, kScreenUVScalePin, sizeof(kScreenUVScalePin));
+    bd::gpu::CopyConstantGroups(s.psBound.bytes, s.psShadow.bytes, check, pin);
+    s.psBound.written = bytes;
+    s.psBound.bound = true;
+    s.psBound.current = true;
+    s.psBound.pinned = pinned;
+    return alloc;
   }
   // Built in host memory (the pin edits it), then compared as it would be uploaded.
   std::memcpy(s.psBlock, s.psShadow.bytes, kConstantBlockBytes);

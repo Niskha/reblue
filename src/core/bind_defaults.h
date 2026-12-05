@@ -77,15 +77,16 @@ struct StaleBind {
   std::string_view setting;
   std::string_view saved;
   std::string_view now;
+  std::string_view pad; // the button's own input, as a bind.* value spells it
 };
 
 inline constexpr StaleBind kBrowserLayoutBefore20261203[] = {
-    {"hid.keybind_a", "LMB,Ctrl+Space", "E,LMB"},
-    {"hid.keybind_y", "C", "Tab"},
-    {"hid.keybind_left_trigger", "Z", "Z,MMB"},
-    {"hid.keybind_left_shoulder", "E", "Q"},
-    {"hid.keybind_right_shoulder", "Q", "R"},
-    {"hid.keybind_back", "Tab", "End"},
+    {"hid.keybind_a", "LMB,Ctrl+Space", "E,LMB", "PadA"},
+    {"hid.keybind_y", "C", "Tab", "PadY"},
+    {"hid.keybind_left_trigger", "Z", "Z,MMB", "PadLT"},
+    {"hid.keybind_left_shoulder", "E", "Q", "PadLB"},
+    {"hid.keybind_right_shoulder", "Q", "R", "PadRB"},
+    {"hid.keybind_back", "Tab", "End", "PadBack"},
 };
 
 // Today's browser default for a setting still holding what those builds set, or nullopt.
@@ -95,6 +96,93 @@ constexpr std::optional<std::string_view> BrowserReplacementFor(std::string_view
       return stale.now;
   }
   return std::nullopt;
+}
+
+namespace detail {
+
+// A mouse, pad or stick input in a bind list ("Shift+LMB" counts by its input, LMB), as against a key.
+constexpr bool NotAKey(std::string_view token) {
+  const size_t plus = token.rfind('+');
+  const std::string_view input = plus == std::string_view::npos ? token : token.substr(plus + 1);
+  constexpr std::string_view kMouse[] = {"LMB", "RMB", "MMB", "Mouse4", "Mouse5",
+                                         "WheelUp", "WheelDown", "WheelLeft", "WheelRight"};
+  for (std::string_view mouse : kMouse) {
+    if (input == mouse)
+      return true;
+  }
+  return input.starts_with("Pad") || input.starts_with("LStick") || input.starts_with("RStick");
+}
+
+// Calls each comma-separated token of a list, spaces around it trimmed; false from the call stops.
+template <typename F>
+constexpr bool EachToken(std::string_view list, F &&each) {
+  while (true) {
+    const size_t comma = list.find(',');
+    std::string_view token = list.substr(0, comma);
+    while (!token.empty() && token.front() == ' ')
+      token.remove_prefix(1);
+    while (!token.empty() && token.back() == ' ')
+      token.remove_suffix(1);
+    if (!each(token))
+      return false;
+    if (comma == std::string_view::npos)
+      return true;
+    list.remove_prefix(comma + 1);
+  }
+}
+
+// Whether list's keys (its tokens that NotAKey refuses, in order) are exactly keys's.
+constexpr bool SameKeys(std::string_view list, std::string_view keys) {
+  constexpr size_t kMax = 16;
+  std::string_view want[kMax]{};
+  size_t wanted = 0;
+  const bool fits = EachToken(keys, [&](std::string_view token) {
+    if (token.empty() || NotAKey(token))
+      return true;
+    if (wanted == kMax)
+      return false;
+    want[wanted++] = token;
+    return true;
+  });
+  if (!fits || wanted == 0)
+    return false;
+  size_t seen = 0;
+  const bool same = EachToken(list, [&](std::string_view token) {
+    if (token.empty() || NotAKey(token))
+      return true;
+    if (seen == wanted || token != want[seen])
+      return false;
+    ++seen;
+    return true;
+  });
+  return same && seen == wanted;
+}
+
+constexpr bool HasToken(std::string_view list, std::string_view wanted) {
+  bool found = false;
+  EachToken(list, [&](std::string_view token) {
+    found = found || token == wanted;
+    return !found;
+  });
+  return found;
+}
+
+}  // namespace detail
+
+// The old button a binding layer entry (bind.<action>) was copied from, or null. The first time the
+// binding layer read a profile, it seeded each action's entry from the hid.keybind_* setting of the
+// action's pad button: that setting's keys, then the action's own mouse and pad inputs
+// (Bindings::Migrate). From a profile those builds saved, A's actions got "Ctrl+Space,LMB,PadA", and
+// replacing hid.keybind_a later left them so: the prompts showed Ctrl+Space and E did nothing (a
+// player's report, 2026-12-05). An entry still binding that button's input, whose keys are exactly the
+// old setting's keys in order, is that copy: it gets the action's default back. Any other entry was
+// the player's, and is kept.
+constexpr const StaleBind *SeededFromOldLayout(std::string_view bindValue) {
+  for (const StaleBind &stale : kBrowserLayoutBefore20261203) {
+    if (detail::HasToken(bindValue, stale.pad) && detail::SameKeys(bindValue, stale.saved))
+      return &stale;
+  }
+  return nullptr;
 }
 
 }  // namespace bd::binds

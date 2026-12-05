@@ -13,6 +13,8 @@
 #include <shared_mutex>
 #include <unordered_map>
 
+#include "gpu/lookup_cache.h"
+
 namespace bd::gpu {
 
 namespace {
@@ -22,22 +24,32 @@ namespace {
 // (the X360 prefix size differs per resource kind).
 std::shared_mutex g_registry_mutex;
 std::unordered_map<u32, ResourceType> g_registry;
+TableGeneration g_registry_generation;
 
 } // namespace
 
 void HostResourceHeap::Register(u32 guest_va, ResourceType type) {
   std::unique_lock lock(g_registry_mutex);
   g_registry[guest_va] = type;
+  g_registry_generation.Changed();
 }
 
 void HostResourceHeap::Unregister(u32 guest_va) {
   std::unique_lock lock(g_registry_mutex);
-  g_registry.erase(guest_va);
+  if (g_registry.erase(guest_va))
+    g_registry_generation.Changed();
 }
 
+// Asked for every texture and buffer the game sets, draw after draw: a thread's answers are kept while
+// the registry is unchanged (gpu/lookup_cache.h).
 bool HostResourceHeap::IsRegistered(u32 guest_va) {
+  thread_local LookupCache<bool> cache;
+  if (const bool *known = cache.Find(guest_va, g_registry_generation.Now()))
+    return *known;
   std::shared_lock lock(g_registry_mutex);
-  return g_registry.count(guest_va) != 0;
+  const bool registered = g_registry.count(guest_va) != 0;
+  cache.Store(guest_va, g_registry_generation.Now(), registered);
+  return registered;
 }
 
 bool HostResourceHeap::GetType(u32 guest_va, ResourceType *out_type) {

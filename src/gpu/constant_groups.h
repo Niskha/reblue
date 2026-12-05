@@ -58,4 +58,22 @@ inline bool ConstantGroupsEqual(const std::uint8_t *bound, const std::uint8_t *b
   return true;
 }
 
+// Copies the groups set in groups from block to bound, patch written over its group as in
+// ConstantGroupsEqual: when bound equalled the block before those groups changed, bound equals it again
+// after, without copying all 4 KB (an upload's copy into the block kept as bound, twice for a pixel
+// block, was most of the render thread's memory copies, 2026-12-05).
+inline void CopyConstantGroups(std::uint8_t *bound, const std::uint8_t *block, std::uint64_t groups,
+                               const ConstantPatch &patch = {}) {
+  const bool patched = (patch.length > 0) && (patch.bytes != nullptr);
+  const std::size_t patch_group = patch.offset / kConstantGroupBytes;
+  while (groups != 0) {
+    const std::size_t group = static_cast<std::size_t>(std::countl_zero(groups));
+    groups &= ~ConstantGroupBit(group);
+    const std::size_t at = group * kConstantGroupBytes;
+    std::memcpy(bound + at, block + at, kConstantGroupBytes);
+    if (patched && (group == patch_group))
+      std::memcpy(bound + patch.offset, patch.bytes, patch.length);
+  }
+}
+
 }  // namespace bd::gpu

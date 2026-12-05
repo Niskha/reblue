@@ -31,6 +31,7 @@
 #include "core/memory_helpers.h"
 #include "gpu/d3d.h"
 #include "gpu/device.h"
+#include "gpu/lookup_cache.h"
 
 REX_IMPORT(__imp__XGOffsetResourceAddress, OriginalXGOffsetResourceAddress,
            void(u32, u32));
@@ -54,6 +55,9 @@ std::unordered_map<u32, PhysicalBufferRecord> g_physicalBuffers;
 // SetStreamSource get the struct VA, never a HostResourceHeap::Alloc'd one, so
 // FromGuest misses. Struct address reuse for a different base_va is unhandled.
 std::unordered_map<u32, bd::gpu::GuestBuffer *> g_physicalBufferStructs;
+// Changes with every entry of g_physicalBufferStructs set or erased, under g_physicalBuffersMutex
+// (FindPhysicalBufferByStruct's cache).
+bd::gpu::TableGeneration g_physicalBufferStructsGeneration;
 
 // Parked rather than freed inline: a prior frame's command list may still
 // reference them. DrainBufferGraveyard frees them post-fence.
@@ -206,6 +210,7 @@ void RememberBufferStruct(u32 struct_va, bd::gpu::GuestBuffer *buf) {
     return;
   std::lock_guard lock(g_physicalBuffersMutex);
   g_physicalBufferStructs[struct_va] = buf;
+  g_physicalBufferStructsGeneration.Changed();
 }
 
 // --- Block helpers. All require the caller to hold g_physicalBuffersMutex. ---
@@ -326,6 +331,7 @@ bd::gpu::GuestBuffer *TryRegisterBlockMesh(u32 struct_va, u32 base_va, u32 size,
     return nullptr;
   if (struct_va)
     g_physicalBufferStructs[struct_va] = view;
+    g_physicalBufferStructsGeneration.Changed();
   return view;
 }
 
@@ -374,10 +380,12 @@ void EvictPhysicalBuffersInBlock(u32 block_base, u32 block_size) {
       // match by value not range. Drop them before the owning record dies.
       for (auto sit = g_physicalBufferStructs.begin();
            sit != g_physicalBufferStructs.end();) {
-        if (sit->second == gb)
+        if (sit->second == gb) {
           sit = g_physicalBufferStructs.erase(sit);
-        else
+          g_physicalBufferStructsGeneration.Changed();
+        } else {
           ++sit;
+        }
       }
       freed_bytes += gb->dataSize;
       if (gb->buffer) {
@@ -398,10 +406,12 @@ void EvictPhysicalBuffersInBlock(u32 block_base, u32 block_size) {
         plume::RenderBuffer *block_buf = block.buffer.get();
         for (auto sit = g_physicalBufferStructs.begin();
              sit != g_physicalBufferStructs.end();) {
-          if (sit->second && sit->second->blockBuffer == block_buf)
+          if (sit->second && sit->second->blockBuffer == block_buf) {
             sit = g_physicalBufferStructs.erase(sit);
-          else
+            g_physicalBufferStructsGeneration.Changed();
+          } else {
             ++sit;
+          }
         }
         freed_bytes += block.size;
         block_buffers = 1;
@@ -437,9 +447,18 @@ void EvictPhysicalBuffersInBlock(u32 block_base, u32 block_size) {
 bd::gpu::GuestBuffer *FindPhysicalBufferByStruct(u32 struct_va) {
   if (!struct_va)
     return nullptr;
+  // Asked for every vertex and index buffer the game sets: a thread's answers are
+  // kept while the table is unchanged (gpu/lookup_cache.h).
+  thread_local bd::gpu::LookupCache<bd::gpu::GuestBuffer *> cache;
+  if (bd::gpu::GuestBuffer *const *known =
+          cache.Find(struct_va, g_physicalBufferStructsGeneration.Now()))
+    return *known;
   std::lock_guard lock(g_physicalBuffersMutex);
   auto it = g_physicalBufferStructs.find(struct_va);
-  return (it != g_physicalBufferStructs.end()) ? it->second : nullptr;
+  bd::gpu::GuestBuffer *buf =
+      (it != g_physicalBufferStructs.end()) ? it->second : nullptr;
+  cache.Store(struct_va, g_physicalBufferStructsGeneration.Now(), buf);
+  return buf;
 }
 
 // Rebuild a GuestBuffer from a fully initialized X360 D3DIndexBuffer /
