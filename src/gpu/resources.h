@@ -172,6 +172,9 @@ struct GuestShader {
   // WebGPU: the fetch slots each linked variant's module declares, by the same
   // masked value (ShaderFetchSlots).
   std::unordered_map<u32, u16> linkedFetchSlots;
+  // WebGPU: the bytes of its float constant block each linked variant reads
+  // (ShaderConstantBytes), by the same masked value.
+  std::unordered_map<u32, u32> linkedConstantBytes;
 
   GuestShader() = default;
   explicit GuestShader(ResourceType t) : type(t) {}
@@ -253,6 +256,10 @@ plume::RenderShader *GetOrLinkShader(GuestShader *shader, u32 specConstants);
 // reads, once GetOrLinkShader has linked it; all 16 for anything else (a
 // replaced or host shader, a variant not linked yet, other backends).
 u16 ShaderFetchSlots(GuestShader *shader, u32 specConstants);
+// WebGPU: the bytes from the start of its float constant block that the
+// shader's variant for specConstants reads (gpu/constant_reads.h), once
+// GetOrLinkShader has linked it; the whole block for anything else.
+u32 ShaderConstantBytes(GuestShader *shader, u32 specConstants);
 
 // By microcode hash (== ShaderCacheEntry::hash). nullptr if not yet created.
 GuestShader *FindGuestShaderByHash(u64 hash);

@@ -85,10 +85,18 @@ void ResetFrame(u32 slot);
 // Uploads VS/PS float constants from guest device+0x700 / device+0x1700. Only
 // the 4-register groups set in 'groups' are swapped again from the guest, so
 // every write the engine makes has to reach its pending mask. size == 0 means
-// byte-identical to the block already bound on this command list (or no
-// memory): the caller skips the rebind.
-ConstantAllocation UploadVertexShaderConstants(u32 device_guest, u64 groups);
-ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups);
+// byte-identical to the block already bound on this command list, which wrote
+// at least `bytes` (or no memory): the caller skips the rebind. `bytes` is how
+// much of the block the draw's shader reads (ShaderConstantBytes); only that
+// much is uploaded.
+ConstantAllocation UploadVertexShaderConstants(u32 device_guest, u64 groups, u32 bytes);
+ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups, u32 bytes);
+
+// Whether the VS or PS block bound on this command list wrote fewer than
+// `bytes`: a shader that reads further needs an upload even with no constant
+// written since.
+bool VertexConstantsShort(u32 bytes);
+bool PixelConstantsShort(u32 bytes);
 
 // Rebuilt from live guest state every draw: sampler fetch constants and bool
 // constants come from unhooked recompiled code, so there is no dirty signal.

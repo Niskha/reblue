@@ -23,6 +23,7 @@
 
 #include <plume_render_interface.h>
 
+#include "gpu/constant_reads.h"
 #include "gpu/deferred_destroy.h"
 #include "gpu/occlusion.h"
 #include "gpu/output.h"
@@ -202,6 +203,10 @@ struct VideoState {
   // per 4-register group, c0 to c3 in the top bit.
   u64 vsConstantGroups = 0;
   u64 psConstantGroups = 0;
+  // The bytes of the VS and PS constant blocks the bound pipeline's shaders read
+  // (ShaderConstantBytes), set as it is bound: what an upload writes.
+  u32 vsConstantBytes = kWholeConstantBlock;
+  u32 psConstantBytes = kWholeConstantBlock;
   // Last PSO bound to the open list, so FlushRenderState can skip lookup +
   // setPipeline when pipelineState is clean. Reset in BeginCommandList (list
   // begin drops the bound pipeline).

@@ -7,6 +7,7 @@
  */
 #include "gpu/constant_buffers.h"
 #include "gpu/constant_groups.h"
+#include "gpu/constant_reads.h"
 
 #include <algorithm>
 #include <bit>
@@ -45,10 +46,10 @@ constexpr u32 kCBVAlignment = 256;
 
 constexpr u32 kUploadChunkSize = 16 * 1024 * 1024;
 
-// 256 vector4f registers = 4 KiB. Shaders reference the full window, so the
-// upload spans the whole range every flush.
-constexpr u32 kConstantRegisterCount = 256;
-constexpr u32 kConstantBlockBytes = kConstantRegisterCount * 16;
+// 256 vector4f registers = 4 KiB. An upload writes the bytes from the start of
+// the block that the draw's shader reads (gpu/constant_reads.h): all of them
+// except on WebGPU.
+constexpr u32 kConstantBlockBytes = kWholeConstantBlock;
 
 struct UploadChunk {
   std::unique_ptr<plume::RenderBuffer> buffer;
@@ -93,8 +94,11 @@ struct ConstantShadow {
 // current: the bytes equal the block as of the last upload call (it bound them, or found them equal), so
 // the next call need compare only the groups the engine wrote since (ConstantGroupsEqual). Cleared when
 // a call can't bind its block. pinned: the bytes hold PinScreenUVScaleReg's pin (PS only).
+// written: how many bytes from the block's start the upload wrote; bytes holds the whole block
+// either way, so a shader that reads further finds the constants equal and still needs an upload.
 struct BoundBlock {
   alignas(16) u8 bytes[kConstantBlockBytes];
+  u32 written = 0;
   bool bound = false;
   bool current = false;
   bool pinned = false;
@@ -275,6 +279,16 @@ void InvalidateSharedBinding() {
 
 const SharedConstants &CurrentSharedConstants() { return upload_state().shared; }
 
+bool VertexConstantsShort(u32 bytes) {
+  const BoundBlock &b = upload_state().vsBound;
+  return b.bound && b.written < bytes;
+}
+
+bool PixelConstantsShort(u32 bytes) {
+  const BoundBlock &b = upload_state().psBound;
+  return b.bound && b.written < bytes;
+}
+
 namespace {
 
 // c50.xy is BD's NDC->UV half-scale (0.5 on hw). bd_blur_ps reconstructs its
@@ -299,6 +313,12 @@ void PinScreenUVScaleReg(u8 *block) {
     std::memcpy(block + kScreenUVScaleRegByteOffset, kScreenUVScalePin, sizeof(kScreenUVScalePin));
 }
 
+// What an upload writes for a shader that reads `bytes` of its block: whole registers, at least
+// one (a block is still bound for a shader that reads none), at most the block.
+u32 UploadBytes(u32 bytes) {
+  return std::clamp<u32>(rex::RoundUpPow2(bytes, 16u), 16u, kConstantBlockBytes);
+}
+
 // The pending masks hold one bit per 4-register group, c0 to c3 in the top bit.
 constexpr u32 kGroupBytes = static_cast<u32>(bd::gpu::kConstantGroupBytes);
 static_assert(kScreenUVScaleRegByteOffset / kGroupBytes ==
@@ -320,11 +340,12 @@ void RefreshShadow(ConstantShadow &shadow, u32 block_guest, u64 groups) {
 
 } // namespace
 
-ConstantAllocation UploadVertexShaderConstants(u32 device_guest, u64 groups) {
+ConstantAllocation UploadVertexShaderConstants(u32 device_guest, u64 groups, u32 bytes) {
   REX_PROFILE_SCOPE("UploadVSConstants");
   auto &s = upload_state();
   if (!device_guest)
     return {};
+  bytes = UploadBytes(bytes);
   // The bound block was the shadow at the last call and the shadow has changed only in groups since.
   const bool by_groups = s.vsBound.bound && s.vsBound.current && s.vsShadow.valid;
   RefreshShadow(s.vsShadow,
@@ -333,24 +354,27 @@ ConstantAllocation UploadVertexShaderConstants(u32 device_guest, u64 groups) {
       (by_groups ? bd::gpu::ConstantGroupsEqual(s.vsBound.bytes, s.vsShadow.bytes, groups)
                  : std::memcmp(s.vsBound.bytes, s.vsShadow.bytes, kConstantBlockBytes) == 0)) {
     s.vsBound.current = true;
-    return {};
+    if (bytes <= s.vsBound.written)
+      return {};
   }
   s.vsBound.current = false;
-  auto alloc = Allocate(s, kConstantBlockBytes, kCBVAlignment);
+  auto alloc = Allocate(s, bytes, kCBVAlignment);
   if (!alloc.memory)
     return {};
-  std::memcpy(alloc.memory, s.vsShadow.bytes, kConstantBlockBytes);
+  std::memcpy(alloc.memory, s.vsShadow.bytes, bytes);
   std::memcpy(s.vsBound.bytes, s.vsShadow.bytes, kConstantBlockBytes);
+  s.vsBound.written = bytes;
   s.vsBound.bound = true;
   s.vsBound.current = true;
   return alloc;
 }
 
-ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups) {
+ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups, u32 bytes) {
   REX_PROFILE_SCOPE("UploadPSConstants");
   auto &s = upload_state();
   if (!device_guest)
     return {};
+  bytes = UploadBytes(bytes);
   const bool by_groups = s.psBound.bound && s.psBound.current && s.psShadow.valid;
   RefreshShadow(s.psShadow,
                 device_guest + offsetof(D3DDevice, psFloatConstants), groups);
@@ -364,7 +388,8 @@ ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups) {
     const bd::gpu::ConstantPatch pin =
         pinned ? bd::gpu::ConstantPatch{kScreenUVScaleRegByteOffset, sizeof(kScreenUVScalePin), kScreenUVScalePin}
                : bd::gpu::ConstantPatch{};
-    if (bd::gpu::ConstantGroupsEqual(s.psBound.bytes, s.psShadow.bytes, check, pin)) {
+    if (bd::gpu::ConstantGroupsEqual(s.psBound.bytes, s.psShadow.bytes, check, pin) &&
+        bytes <= s.psBound.written) {
       s.psBound.pinned = pinned;
       return {};
     }
@@ -372,18 +397,19 @@ ConstantAllocation UploadPixelShaderConstants(u32 device_guest, u64 groups) {
   // Built in host memory (the pin edits it), then compared as it would be uploaded.
   std::memcpy(s.psBlock, s.psShadow.bytes, kConstantBlockBytes);
   PinScreenUVScaleReg(s.psBlock);
-  if (!by_groups && s.psBound.bound &&
+  if (!by_groups && s.psBound.bound && bytes <= s.psBound.written &&
       std::memcmp(s.psBound.bytes, s.psBlock, kConstantBlockBytes) == 0) {
     s.psBound.current = true;
     s.psBound.pinned = pinned;
     return {};
   }
   s.psBound.current = false;
-  auto alloc = Allocate(s, kConstantBlockBytes, kCBVAlignment);
+  auto alloc = Allocate(s, bytes, kCBVAlignment);
   if (!alloc.memory)
     return {};
-  std::memcpy(alloc.memory, s.psBlock, kConstantBlockBytes);
+  std::memcpy(alloc.memory, s.psBlock, bytes);
   std::memcpy(s.psBound.bytes, s.psBlock, kConstantBlockBytes);
+  s.psBound.written = bytes;
   s.psBound.bound = true;
   s.psBound.current = true;
   s.psBound.pinned = pinned;

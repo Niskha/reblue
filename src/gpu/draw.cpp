@@ -274,6 +274,17 @@ bool Video::FlushRenderStateLocked(u32 device_guest) {
                                                          lookup.specConstants)
                                       : u16(0))));
 #endif
+    // A shader that reads further into its block than the bound one was
+    // written needs it uploaded again (below), constants changed or not. The
+    // occlusion count's own pixel shader is taken to read all of it.
+    s.vsConstantBytes =
+        ShaderConstantBytes(lookup.vertexShader, lookup.specConstants);
+    s.psConstantBytes =
+        lookup.occlusionCounting
+            ? kWholeConstantBlock
+            : (lookup.pixelShader
+                   ? ShaderConstantBytes(lookup.pixelShader, lookup.specConstants)
+                   : 0u);
   } else if (!s.current_pso) {
     // Clean dirty bits but no PSO bound: the first draw after a command list
     // reset that lost the force-dirty.
@@ -286,9 +297,10 @@ bool Video::FlushRenderStateLocked(u32 device_guest) {
   // the recompiler.
   if (device_guest) {
     FlushDirtyConstantMasks(s, device_guest);
-    if (s.dirtyStates.vertexShaderConstants) {
-      auto vs_alloc =
-          UploadVertexShaderConstants(device_guest, s.vsConstantGroups);
+    if (s.dirtyStates.vertexShaderConstants ||
+        VertexConstantsShort(s.vsConstantBytes)) {
+      auto vs_alloc = UploadVertexShaderConstants(
+          device_guest, s.vsConstantGroups, s.vsConstantBytes);
       s.vsConstantGroups = 0;
       if (vs_alloc.size) {
 #if defined(REBLUE_ROOT_DESCRIPTORS)
@@ -300,9 +312,10 @@ bool Video::FlushRenderStateLocked(u32 device_guest) {
       }
     }
 
-    if (s.dirtyStates.pixelShaderConstants) {
-      auto ps_alloc =
-          UploadPixelShaderConstants(device_guest, s.psConstantGroups);
+    if (s.dirtyStates.pixelShaderConstants ||
+        PixelConstantsShort(s.psConstantBytes)) {
+      auto ps_alloc = UploadPixelShaderConstants(
+          device_guest, s.psConstantGroups, s.psConstantBytes);
       s.psConstantGroups = 0;
       if (ps_alloc.size) {
 #if defined(REBLUE_ROOT_DESCRIPTORS)

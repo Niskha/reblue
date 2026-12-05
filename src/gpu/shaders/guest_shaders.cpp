@@ -21,6 +21,7 @@
 
 #include "core/logging.h"
 #include "gpu/backend.h"
+#include "gpu/constant_reads.h"
 #include "gpu/host_resource_heap.h"
 #include "gpu/pipeline/pso_recorder.h"
 #include "gpu/shaders/shader_cache.h"
@@ -242,6 +243,21 @@ u16 ShaderFetchSlots(GuestShader *gs, u32 specConstants) {
 #endif
 }
 
+u32 ShaderConstantBytes(GuestShader *gs, u32 specConstants) {
+#if defined(REBLUE_WEBGPU)
+  if (!gs || gs->shader || !gs->shaderCacheEntry)
+    return kWholeConstantBlock;
+  const u32 masked = specConstants & gs->shaderCacheEntry->specConstantsMask;
+  std::lock_guard lock(g_shader_link_mutex);
+  auto it = gs->linkedConstantBytes.find(masked);
+  return it != gs->linkedConstantBytes.end() ? it->second : kWholeConstantBlock;
+#else
+  (void)gs;
+  (void)specConstants;
+  return kWholeConstantBlock;
+#endif
+}
+
 plume::RenderShader *GetOrLinkShader(GuestShader *gs, u32 specConstants) {
   if (!gs)
     return nullptr;
@@ -289,10 +305,17 @@ plume::RenderShader *GetOrLinkShader(GuestShader *gs, u32 specConstants) {
       std::string_view(reinterpret_cast<const char *>(cache + wgsl->offset),
                        wgsl->size),
       kFetchTextureGroup, kFetchSamplerGroup);
+  const u32 constantBytes = ConstantBytesRead(
+      std::string_view(reinterpret_cast<const char *>(cache + wgsl->offset),
+                       wgsl->size),
+      gs->type == ResourceType::PixelShader ? "typePixelShaderConstants"
+                                            : "typeVertexShaderConstants");
   std::lock_guard lock(g_shader_link_mutex);
   auto [it, inserted] = gs->linkedShaders.try_emplace(masked, std::move(sh));
-  if (inserted && it->second)
+  if (inserted && it->second) {
     gs->linkedFetchSlots[masked] = slots;
+    gs->linkedConstantBytes[masked] = constantBytes;
+  }
   return it->second.get();
 #elif !defined(REBLUE_D3D12)
   // Vulkan: one decoded SPIR-V module serves every spec constant value. The
