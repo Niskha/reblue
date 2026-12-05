@@ -238,6 +238,10 @@ public:
   // a prerendered movie as well (engine/input/input_hints.cpp).
   REX_SETTING(bool, skip_movies, true,
               "Browser: holding A (E or the left button) skips a movie as it skips a cutscene.");
+  // Browser builds: a battle's opening camera (the sweep over the enemies before the first turn)
+  // is skipped every time; off, holding A skips it (engine/battle_intro.cpp).
+  REX_SETTING(bool, skip_battle_intros, false,
+              "Browser: skip the camera sweep that opens a battle. Off: hold A (E or the left button) to skip it.");
   REX_SETTING(bool, disable_tutorials, false,
               "Skip the tutorial pages. The story letters, the warp map and "
               "the loading animation still play.");

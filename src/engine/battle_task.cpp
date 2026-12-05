@@ -5,6 +5,7 @@
  * @license   BSD 3-Clause License
  */
 #include "engine/battle_task.h"
+#include "engine/battle_intro.h"
 
 #include <algorithm>
 #include <atomic>
@@ -61,7 +62,12 @@ static_assert(offsetof(BattleShape_t, mode) == 0x20);
 static_assert(offsetof(BattleShape_t, enabled) == 0x28);
 
 struct BattleTask_t {
-  /* 0x000 */ u8 _pad000[0x074];
+  /* 0x000 */ u8 _pad000[0x068];
+  // Bit 0x40 ends a battle's opening (phase 0, sub-phase 1) early: its two steps, which otherwise
+  // wait for the opening camera's time (bdBattleSceneResultProcess, 0x82234458 and 0x8223449C),
+  // go on at once.
+  /* 0x068 */ be_u32 flags;
+  /* 0x06C */ u8 _pad06C[0x074 - 0x06C];
   /* 0x074 */ be_u32 combinedNum;
   /* 0x078 */ be_u32 partyHead; // chain PlyTask_t::nextParty
   /* 0x07C */ be_u32 enemyGroups;
@@ -80,6 +86,7 @@ struct BattleTask_t {
   /* 0x234 */ u8 _pad234[0x244 - 0x234];
   /* 0x244 */ be_u32 targetShape;
 };
+static_assert(offsetof(BattleTask_t, flags) == 0x068);
 static_assert(offsetof(BattleTask_t, combinedNum) == 0x074);
 static_assert(offsetof(BattleTask_t, partyHead) == 0x078);
 static_assert(offsetof(BattleTask_t, enemyGroups) == 0x07C);
@@ -238,6 +245,16 @@ u32 BattleTask::Phase() const {
   return self ? static_cast<u32>(self->phase) : kNoPhase;
 }
 
+bool BattleTask::IntroPlaying() const {
+  const auto *self = Self<BattleTask_t>();
+  return self && static_cast<u32>(self->phase) == kIntroPhase && static_cast<u32>(self->subPhase) == kIntroSubPhase;
+}
+
+void BattleTask::SkipIntro() {
+  if (auto *self = Self<BattleTask_t>(); self && IntroPlaying())
+    self->flags = static_cast<u32>(self->flags) | kSkipIntroFlag;
+}
+
 u32 BattleTask::SubPhase() const {
   const auto *self = Self<BattleTask_t>();
   return self ? static_cast<u32>(self->subPhase) : kNoPhase;
@@ -302,6 +319,8 @@ engine::BattleTask Game::BattleTask() const { return Captured(); }
 // place it appears as 'this', so the root is captured here.
 REX_DETOUR(bdBattleSceneUpdate, void, (u32 battle)) {
   bd::engine::OnBattleManagerSeen(battle);
+  // The opening's skip flag is read by this update (battle_intro.h).
+  bd::engine::TickBattleIntro(battle);
   original(battle);
 }
 

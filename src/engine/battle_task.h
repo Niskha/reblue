@@ -126,6 +126,16 @@ public:
   bool ResourcesLoaded() const;
 
   u32 Phase() const; // 0=result, 1=action-dispatch, 2=transition
+
+  // A battle's opening: phase 0, sub-phase 1, while the opening camera (an XSCA path) sweeps over
+  // the field, about 120 camera frames; sub-phase 2 then phase 1 (the first turn) follow, the
+  // camera blending to the battle's own. SkipIntro sets the flag that ends it at the game's next
+  // update, through the game's own steps (battle_task.cpp, flags).
+  static constexpr u32 kIntroPhase = 0;
+  static constexpr u32 kIntroSubPhase = 1;
+  static constexpr u32 kSkipIntroFlag = 0x40;
+  bool IntroPlaying() const;
+  void SkipIntro();
   u32 SubPhase() const;
   u32 ActionStep() const;
 

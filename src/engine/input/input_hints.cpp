@@ -16,6 +16,7 @@
 #include <rex/types.h>
 
 #include "core/cvar_table.h"
+#include "engine/battle_intro.h"
 #include "engine/d2anime/anime_mouse.h"
 #include "engine/game.h"
 #include "engine/iss_event.h"
@@ -153,8 +154,9 @@ void LearnSkips(i32 eventId, bool skipAsked) {
 
 // Holding A in a cutscene skips it, as START does (Action::SkipScene): a player's hand is on A, and
 // a press of START (M) means reaching for it. A movie too, unless bd.skip_movies is off; a movie the
-// game plays outside a cutscene takes the field's A (interact) as well. Browser builds, where the
-// layout puts A on E and the left button.
+// game plays outside a cutscene takes the field's A (interact) as well. A battle's opening camera
+// too, through the battle's own skip (battle_intro.h), unless bd.skip_battle_intros already skips
+// every one. Browser builds, where the layout puts A on E and the left button.
 void HoldToSkip() {
 #if defined(__EMSCRIPTEN__)
   using Clock = std::chrono::steady_clock;
@@ -165,7 +167,9 @@ void HoldToSkip() {
   const i32 eventId = PlayingEventId();
   g_eventId.store(eventId, std::memory_order_relaxed);
   LearnSkips(eventId, actions.Pressed(Action::SkipScene));
-  const bool scene = (MenuMouse::Get().Owner() == InputOwner::Event || movie) && !Unskippable(eventId);
+  const bool battleIntro = BattleIntroHoldMaySkip();
+  const bool scene =
+      ((MenuMouse::Get().Owner() == InputOwner::Event || movie) && !Unskippable(eventId)) || battleIntro;
   const bool allowed = !movie || bd::cvars::Get().skip_movies.Get();
   g_skippable.store(scene && allowed, std::memory_order_relaxed);
   const bool holding = scene && allowed && (actions.Held(Action::Confirm) || actions.Held(Action::Interact));
@@ -181,8 +185,12 @@ void HoldToSkip() {
   const double held = std::chrono::duration<double>(now - since).count();
   g_skipHold.store(skipped ? 0.0 : std::min(held / kHoldToSkipSeconds, 1.0), std::memory_order_relaxed);
   if (!skipped && held >= kHoldToSkipSeconds) {
-    InputActions::Get().Force(Action::SkipScene);
-    LearnSkips(eventId, true);
+    if (battleIntro) {
+      RequestBattleIntroSkip();
+    } else {
+      InputActions::Get().Force(Action::SkipScene);
+      LearnSkips(eventId, true);
+    }
     skipped = true;
   }
 #endif

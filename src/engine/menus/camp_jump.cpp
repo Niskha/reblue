@@ -33,6 +33,19 @@ void Jump::Ask(Page page, double now) {
   since_ = now;
 }
 
+JumpStep Jump::TopEntered(const JumpView &view, bool listBuilt, double now) {
+  if (!pending_ || !opened_ || !listBuilt)
+    return JumpStep::Wait;
+  if (now - since_ > kLapseSeconds || now < since_) {
+    pending_ = false;
+    return JumpStep::Wait;
+  }
+  pending_ = false;
+  if (view.row < 0)
+    return JumpStep::Wait;
+  return view.rowEnabled ? JumpStep::Choose : JumpStep::Point;
+}
+
 JumpStep Jump::Tick(const JumpView &view, double now) {
   if (!pending_)
     return JumpStep::Wait;

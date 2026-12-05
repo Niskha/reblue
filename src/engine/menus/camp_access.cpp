@@ -25,6 +25,7 @@
 #include "reblue_init.h"
 
 REX_IMPORT(__imp__AnimeMenu_setSelectedIndex, CampMenuSetSelectedIndex, u32(u32, u32, u32));
+REX_IMPORT(__imp__bdCampMainTaskSetState, CampMainTaskSetState, void(u32, u32));
 
 namespace bd::engine {
 
@@ -43,15 +44,38 @@ struct PageKey {
   Action action;
   camp::Page page;
 };
-// C the class page (Skill, where a shadow's class is set), I the items, O the settings.
+// C the class page (Skill, where a shadow's class is set), I the items, O the settings, P the
+// party's status, K the accessories.
 constexpr PageKey kPageKeys[] = {
     {Action::OpenSkills, camp::Page::Skill},
     {Action::OpenItems, camp::Page::Items},
     {Action::OpenSettings, camp::Page::Settings},
+    {Action::OpenStatus, camp::Page::Status},
+    {Action::OpenAccessories, camp::Page::Accessories},
 };
 
 // More than the camp lists (ten pages), so a list that grew still finds its pages.
 constexpr size_t kMaxRows = 16;
+
+// The camp's layouts for its top screen: slot 0 the opening transition's (the top list and the
+// party sliding in), slot 2 the top menu (CampMainTask::TopMenu). Slot 1, the band with the gold,
+// time and place, stays on every page. The opening transition lasts until slot 0's animation
+// ends, so hiding the layout from the start kept the camp in it for good (tried); hidden once its
+// animation is at the end, the transition still ends. The camp hides slot 0 itself as it enters
+// its top state, and shows slot 2 there, Back included.
+constexpr size_t kOpeningSlot = 0;
+
+// A jump's camp skips the opening transition without drawing it: its animation is put at its end
+// and the layout hidden, so the camp goes on to its top state, and the page, at its next update.
+void FinishOpening(const CampMainTask &camp) {
+  if (static_cast<int>(camp.State()) != camp::kTransitionState)
+    return;
+  D2AnimeTask opening = camp.Layout(kOpeningSlot);
+  if (opening && opening.AnimLength() > 0.0f) {
+    opening.SetAnimTime(opening.AnimLength());
+    opening.SetVisible(false);
+  }
+}
 
 camp::Jump g_jump;
 
@@ -78,6 +102,16 @@ void PublishShut() {
 double Now() {
   using Clock = std::chrono::steady_clock;
   return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+}
+
+// The page's row in the camp's top list, with whether it can be chosen.
+void FindRow(const AnimeMenu &list, camp::Page page, camp::JumpView &view) {
+  std::array<int, kMaxRows> ids{};
+  const int rows = std::min(list.EntryCount(), static_cast<int>(kMaxRows));
+  for (int i = 0; i < rows; ++i)
+    ids[size_t(i)] = list.EntryId(i);
+  view.row = camp::RowOf(std::span<const int>(ids.data(), size_t(rows)), page);
+  view.rowEnabled = view.row >= 0 && list.EntryEnabled(view.row);
 }
 
 // The camp's top list while it's on screen, null otherwise.
@@ -107,20 +141,18 @@ void TickCampAccess() {
   }
   if (!g_jump.Pending())
     return;
+  if (g_jump.OpenedCamp()) {
+    if (const CampMainTask camp = CampMainTask::Get())
+      FinishOpening(camp);
+  }
 
   const InputOwner owner = MenuMouse::Get().Owner();
   const AnimeMenu list = owner == InputOwner::CampTop ? TopList() : AnimeMenu{};
   camp::JumpView view;
   view.inField = owner == InputOwner::Field && Game::Get().FieldGameplayActive();
   view.topFocused = list && list.HasFocus();
-  if (view.topFocused) {
-    std::array<int, kMaxRows> ids{};
-    const int rows = std::min(list.EntryCount(), static_cast<int>(kMaxRows));
-    for (int i = 0; i < rows; ++i)
-      ids[size_t(i)] = list.EntryId(i);
-    view.row = camp::RowOf(std::span<const int>(ids.data(), size_t(rows)), g_jump.Target());
-    view.rowEnabled = view.row >= 0 && list.EntryEnabled(view.row);
-  }
+  if (view.topFocused)
+    FindRow(list, g_jump.Target(), view);
   const int row = view.row;
 
   switch (g_jump.Tick(view, now)) {
@@ -139,7 +171,46 @@ void TickCampAccess() {
   }
 }
 
+void CampTopEntered(u32 campAddress) {
+  if (!g_jump.Pending())
+    return;
+  const AnimeMenu list = CampMainTask(campAddress).TopList();
+  camp::JumpView view;
+  const bool built = list && list.EntryCount() > 0;
+  if (built)
+    FindRow(list, g_jump.Target(), view);
+  switch (g_jump.TopEntered(view, built, Now())) {
+  case camp::JumpStep::Choose:
+    // The cursor on the page's row, so Back returns to it, then the page's state as a confirm
+    // would set it, before the top menu draws once.
+    CampMenuSetSelectedIndex(list.Address(), u32(view.row), kScrollToShow);
+    CampMainTaskSetState(campAddress, u32(static_cast<int>(g_jump.Target())));
+    // The top menu would slide out over the page as it does after a confirm; the camp shows it
+    // again as it enters its top state, Back included.
+    CampMainTask(campAddress).TopMenu().SetVisible(false);
+    break;
+  case camp::JumpStep::Point:
+    CampMenuSetSelectedIndex(list.Address(), u32(view.row), kScrollToShow);
+    break;
+  default:
+    break;
+  }
+}
+
 }  // namespace bd::engine
+
+// The camp's state change (0x822D9210, camp state at +0x6C): a page key's jump goes on from the
+// top menu to its page in the call that ends the opening transition and puts the top menu up
+// (camp_jump.h, Jump::TopEntered). Not in the camp's first call, made while it is built: the
+// build goes on to write the opening transition's state over the page's. The page is entered as a
+// confirm enters it, the state change building it on leaving the top state.
+void bdCampMainTaskSetState_hook(u32 camp, u32 state) {
+  const int previous = static_cast<int>(bd::engine::CampMainTask(camp).State());
+  CampMainTaskSetState(camp, state);
+  if (static_cast<int>(state) == bd::engine::camp::kTopState && previous != bd::engine::camp::kBuildingState)
+    bd::engine::CampTopEntered(camp);
+}
+REX_HOOK(bdCampMainTaskSetState, bdCampMainTaskSetState_hook);
 
 // The camp key's check in ScriptManTask__Update (the scene task's update), at its two refusals the
 // opening's script holds: the lock bit of the flag word just loaded into r11, then the cooldown

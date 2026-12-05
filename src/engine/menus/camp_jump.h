@@ -75,16 +75,34 @@ enum class JumpStep {
   Point,     // put the cursor on the row only: it can't be chosen now
 };
 
-// One jump to a page: the camp key first if the field has the input, then the row once the top
-// menu takes input. A jump the camp never answers (the game refused the camp) lapses.
+// The camp's states (its task's +0x6C, set by its state change, 0x822D9210): 0 while it is built,
+// the opening transition (written directly, not through the state change), the top menu, and a
+// page's state, its entry id (Page). Built, the camp enters the top state at once, then the
+// opening transition, then the top state again as the top menu takes over; a page is entered
+// straight from the top state; Back goes through the transition and 18 to the top state.
+inline constexpr int kBuildingState = 0;
+inline constexpr int kTopState = 1;
+inline constexpr int kTransitionState = 14;
+
+// One jump to a page: the camp key first if the field has the input, then the page. A camp the
+// jump opened goes on to the page in the same update its opening transition ends and puts up the
+// top menu (TopEntered), with the top screen hidden meanwhile, so it never shows; a camp already
+// on its top menu gets the row chosen once it takes input (Tick). A jump the camp never answers
+// (the game refused the camp) lapses.
 class Jump {
 public:
   static constexpr double kLapseSeconds = 1.5;
 
   void Ask(Page page, double now);
   JumpStep Tick(const JumpView &view, double now);
+  // The camp just entered its top menu state. listBuilt: its list holds its rows already (when it
+  // doesn't, Tick chooses the row once the menu takes input, as for a camp opened by hand). Choose
+  // means: go straight to the page's state; Point: leave the cursor on its greyed row.
+  JumpStep TopEntered(const JumpView &view, bool listBuilt, double now);
 
   bool Pending() const { return pending_; }
+  // A jump that opened the camp itself is under way: the camp's top screen stays hidden for it.
+  bool OpenedCamp() const { return pending_ && opened_; }
   Page Target() const { return target_; }
 
 private:

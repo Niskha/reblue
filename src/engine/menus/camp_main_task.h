@@ -38,6 +38,9 @@ public:
 
   static CampMainTask Get();
 
+  // The camp's state: 1 its top menu, a page's entry id while the page runs (camp_jump.h).
+  u32 State() const;
+
   D2AnimeTask Layout(size_t i) const;
 
   D2AnimeTask TopMenu() const;

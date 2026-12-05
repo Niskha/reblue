@@ -91,6 +91,8 @@ enum class Action : int {
   OpenSkills,
   OpenItems,
   OpenSettings,
+  OpenStatus,
+  OpenAccessories,
 
   SwitchSide,
   ShowStatus,

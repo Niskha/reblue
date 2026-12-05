@@ -130,6 +130,10 @@ constexpr ActionDesc kDescs[kActionCount] = {
      LiveIn(O::Field, O::CampTop), ActionKind::Host, -1, -1, AxisPair::None, BD_KEYS("I", "")},
     {"open_settings", "settings.action.open_settings", ActionContext::Field,
      LiveIn(O::Field, O::CampTop), ActionKind::Host, -1, -1, AxisPair::None, BD_KEYS("O", "")},
+    {"open_status", "settings.action.open_status", ActionContext::Field,
+     LiveIn(O::Field, O::CampTop), ActionKind::Host, -1, -1, AxisPair::None, BD_KEYS("P", "")},
+    {"open_accessories", "settings.action.open_accessories", ActionContext::Field,
+     LiveIn(O::Field, O::CampTop), ActionKind::Host, -1, -1, AxisPair::None, BD_KEYS("K", "")},
 
     {"switch_side", "settings.action.switch_side", ActionContext::Battle,
      LiveIn(O::BattleTarget), ActionKind::Mapped, -1, 11, AxisPair::None,
