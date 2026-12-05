@@ -47,8 +47,24 @@ struct CachedSets {
   u64 lastUsedFrame = 0;
 };
 
+// What the last Bind was asked for and the sets it bound. Consecutive draws
+// mostly bind the same textures (a model's parts, a batch of sprites), and
+// finding their sets again (the indices checked, a 1 KiB key built, hashed and
+// compared in the map) was 7% of the render thread's time in Firefox
+// (2026-12-05). The same indices and slots, with neither heap changed since,
+// name the same sets, so a repeat reuses them; it still binds them, as layout
+// changes and new command lists drop what was bound.
+struct LastBind {
+  SlotIndices unchecked{};
+  u16 slots = 0;
+  u64 textureChanges = 0;
+  u64 samplerChanges = 0;
+  CachedSets *sets = nullptr; // null: nothing to reuse
+};
+
 struct FetchSlotState {
   std::unordered_map<SetKey, CachedSets, SetKeyHash> sets;
+  LastBind last;
   u16 slots = fetch_slots::kAllSlots;
   u32 lastFrameSlot = ~u32{0};
   u64 frame = 0;
@@ -107,6 +123,21 @@ void Bind(VideoState &s, const SlotIndices &unchecked, u16 slots) {
   if (!textures || !samplers || !s.command_list)
     return;
 
+  FetchSlotState &state = fetchSlots();
+  const u64 frame = CurrentFrame(s, state);
+  LastBind &last = state.last;
+  if (last.sets && last.slots == slots &&
+      last.textureChanges == textures->changes() &&
+      last.samplerChanges == samplers->changes() &&
+      std::memcmp(&last.unchecked, &unchecked, sizeof(SlotIndices)) == 0) {
+    last.sets->lastUsedFrame = frame;
+    s.command_list->setGraphicsDescriptorSet(last.sets->textures.get(),
+                                             kFetchTextureGroup);
+    s.command_list->setGraphicsDescriptorSet(last.sets->samplers.get(),
+                                             kFetchSamplerGroup);
+    return;
+  }
+
   static constexpr u32 kNull[kTextureDimensions] = {
       kNullTexture2DDescriptorIndex, kNullTexture3DDescriptorIndex,
       kNullTextureCubeDescriptorIndex};
@@ -115,8 +146,8 @@ void Bind(VideoState &s, const SlotIndices &unchecked, u16 slots) {
   fetch_slots::KeepSlots(indices, slots, kNull);
   const SetKey key = fetch_slots::MakeKey(indices, *textures, *samplers);
 
-  FetchSlotState &state = fetchSlots();
-  const u64 frame = CurrentFrame(s, state);
+  // A map change below can retire the sets the last bind names.
+  last.sets = nullptr;
   auto [it, inserted] = state.sets.try_emplace(key);
   CachedSets &cached = it->second;
   if (inserted) {
@@ -146,6 +177,11 @@ void Bind(VideoState &s, const SlotIndices &unchecked, u16 slots) {
     it = state.sets.find(key);
   }
   it->second.lastUsedFrame = frame;
+  last.unchecked = unchecked;
+  last.slots = slots;
+  last.textureChanges = textures->changes();
+  last.samplerChanges = samplers->changes();
+  last.sets = &it->second;
   s.command_list->setGraphicsDescriptorSet(it->second.textures.get(),
                                            kFetchTextureGroup);
   s.command_list->setGraphicsDescriptorSet(it->second.samplers.get(),
@@ -196,7 +232,10 @@ void BindCopySource(VideoState &s, u32 textureIndex, u32 samplerIndex) {
   Bind(s, indices, fetch_slots::kAllSlots);
 }
 
-void ReleaseFetchSlotSets() { fetchSlots().sets.clear(); }
+void ReleaseFetchSlotSets() {
+  fetchSlots().last.sets = nullptr;
+  fetchSlots().sets.clear();
+}
 
 void RegisterBindingStages(plume::RenderDevice &device) {
   // Valid modules that declare the bindings and use none: plume reads the

@@ -76,6 +76,9 @@ public:
   // Changes each time the index is set, so a cached set naming an index that
   // now holds something else is never found.
   uint64_t generation(uint32_t index) const { return generations_[index]; }
+  // Changes each time any index is set: equal across two reads, nothing in the
+  // set changed between them.
+  uint64_t changes() const { return next_generation_; }
 
 private:
   std::vector<Texture> textures_;

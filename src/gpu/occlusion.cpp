@@ -78,11 +78,14 @@ void Occlusion::Begin() {
 
   // Read back this slot's last count: its counter->readback copy executed the
   // previous time this slot recorded, and that frame's fence was awaited before
-  // this frame began (AdvanceAndWaitReused), so the readback is complete.
-  // Latency is kNumFrames frames, and per-slot buffers keep a pipelined frame
-  // from clobbering an in-flight copy. All on the render thread.
-  if (s.occlusion_result_pending[slot]) {
-    s.occlusion_result_pending[slot] = false;
+  // this frame began (AdvanceAndWaitReused). Latency is kNumFrames frames, and
+  // per-slot buffers keep a pipelined frame from clobbering an in-flight copy.
+  // All on the render thread. WebGPU's fences don't wait, so there the count is
+  // read once it has arrived and the last one kept meanwhile
+  // (gpu/occlusion_readback.h).
+  occlusion::Readback &readback = s.occlusion_readbacks[slot];
+  if (readback.Pending() &&
+      readback.Read(s.occlusion_readback[slot]->isMapReady())) {
     // map() yields null if the readback resource never allocated or the device
     // was removed, so keep the last count (fail visible) rather than deref
     // null.
@@ -142,14 +145,15 @@ void Occlusion::End() {
     return;
   }
   // Copy the counted samples into this slot's readback buffer, mapped the next
-  // time this slot records (Begin).
+  // time this slot records (Begin); not over a count still to be read.
+  if (!s.occlusion_readbacks[slot].Copy())
+    return;
   s.command_list->barriers(
       plume::RenderBarrierStage::COPY,
       plume::RenderBufferBarrier(s.occlusion_counter[slot].get(),
                                  plume::RenderBufferAccess::READ));
   s.command_list->copyBufferRegion(s.occlusion_readback[slot]->at(0),
                                    s.occlusion_counter[slot]->at(0), 4);
-  s.occlusion_result_pending[slot] = true;
 }
 
 u32 Occlusion::Count() { return state().occlusion_last_count; }
