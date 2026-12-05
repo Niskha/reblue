@@ -926,9 +926,11 @@ void Glyphs::Tick() {
   // keyboard was also busy cannot claim the next quiet frame.
   InputSources &in = InputSources::Get();
   const bool pad = in.TakePadInputSeen();
+  // A key tapped and released between ticks still counts (KeyOrMouseThisTick).
   const bool keyboard =
       (in.KeyboardEnabled() && platform::HID().IsAnyKeyDown()) ||
-      (in.MouseEnabled() && platform::HID().IsAnyButtonDown());
+      (in.MouseEnabled() && platform::HID().IsAnyButtonDown()) ||
+      in.KeyOrMouseThisTick();
 
   if (keyboard) {
     lastDevice_ = GlyphSet::Keyboard;

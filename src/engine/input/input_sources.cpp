@@ -119,6 +119,8 @@ InputSources &InputSources::Get() {
 }
 
 void InputSources::MarkPadInputSeen() {
+  if (keyOrMouse_.load(std::memory_order_relaxed))
+    return;
   padInputSeen_.store(true, std::memory_order_relaxed);
 }
 
@@ -148,6 +150,12 @@ void InputSources::Sample(u32 padBlock) {
   if (unbroken)
     taps_.swap(pendingTaps_);
   pendingTaps_.clear();
+
+  bool keyOrMouse = (KeyboardEnabled() && platform::HID().IsAnyKeyDown()) ||
+                    (MouseEnabled() && platform::HID().IsAnyButtonDown());
+  for (const Source &tap : taps_)
+    keyOrMouse = keyOrMouse || DeviceEnabled(tap);
+  keyOrMouse_.store(keyOrMouse, std::memory_order_relaxed);
 }
 
 void InputSources::OnInputEvent(const rex::InputEvent &event) {

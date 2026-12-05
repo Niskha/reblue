@@ -33,10 +33,19 @@ public:
   u32 PadHeld() const { return padHeld_; }
 
   // Records that the engine pad reported a press this frame, and reads that
-  // back draining. True for a key the MnK driver turned into pad state too, so
-  // a caller telling the devices apart has to test the keyboard first.
+  // back draining. The pad block carries the keyboard's and mouse's presses
+  // too (pad_writer.cpp writes every action's sources into it), so a press in
+  // a tick a key or mouse button drove is theirs and isn't marked: a tap
+  // released before the next tick otherwise turned every prompt to the pad's
+  // art (a tester's reports, 2026-12-05).
   void MarkPadInputSeen();
   bool TakePadInputSeen();
+
+  // Whether a key or mouse button drove the last sampled tick: held at the
+  // sample, or tapped (pressed, perhaps released) since the one before.
+  bool KeyOrMouseThisTick() const {
+    return keyOrMouse_.load(std::memory_order_relaxed);
+  }
 
 private:
   InputSources() = default;
@@ -51,6 +60,7 @@ private:
   std::vector<Source> taps_;
   u64 sampledTick_ = 0;
   std::atomic<bool> padInputSeen_{false};
+  std::atomic<bool> keyOrMouse_{false};
 };
 
 } // namespace bd::engine
