@@ -210,7 +210,7 @@ void RememberBufferStruct(u32 struct_va, bd::gpu::GuestBuffer *buf) {
     return;
   std::lock_guard lock(g_physicalBuffersMutex);
   g_physicalBufferStructs[struct_va] = buf;
-  g_physicalBufferStructsGeneration.Changed();
+  g_physicalBufferStructsGeneration.Changed(struct_va);
 }
 
 // --- Block helpers. All require the caller to hold g_physicalBuffersMutex. ---
@@ -331,7 +331,7 @@ bd::gpu::GuestBuffer *TryRegisterBlockMesh(u32 struct_va, u32 base_va, u32 size,
     return nullptr;
   if (struct_va)
     g_physicalBufferStructs[struct_va] = view;
-    g_physicalBufferStructsGeneration.Changed();
+    g_physicalBufferStructsGeneration.Changed(struct_va);
   return view;
 }
 
@@ -381,8 +381,8 @@ void EvictPhysicalBuffersInBlock(u32 block_base, u32 block_size) {
       for (auto sit = g_physicalBufferStructs.begin();
            sit != g_physicalBufferStructs.end();) {
         if (sit->second == gb) {
+          g_physicalBufferStructsGeneration.Changed(sit->first);
           sit = g_physicalBufferStructs.erase(sit);
-          g_physicalBufferStructsGeneration.Changed();
         } else {
           ++sit;
         }
@@ -407,8 +407,8 @@ void EvictPhysicalBuffersInBlock(u32 block_base, u32 block_size) {
         for (auto sit = g_physicalBufferStructs.begin();
              sit != g_physicalBufferStructs.end();) {
           if (sit->second && sit->second->blockBuffer == block_buf) {
+            g_physicalBufferStructsGeneration.Changed(sit->first);
             sit = g_physicalBufferStructs.erase(sit);
-            g_physicalBufferStructsGeneration.Changed();
           } else {
             ++sit;
           }
@@ -451,13 +451,13 @@ bd::gpu::GuestBuffer *FindPhysicalBufferByStruct(u32 struct_va) {
   // kept while the table is unchanged (gpu/lookup_cache.h).
   thread_local bd::gpu::LookupCache<bd::gpu::GuestBuffer *> cache;
   if (bd::gpu::GuestBuffer *const *known =
-          cache.Find(struct_va, g_physicalBufferStructsGeneration.Now()))
+          cache.Find(struct_va, g_physicalBufferStructsGeneration.Now(struct_va)))
     return *known;
   std::lock_guard lock(g_physicalBuffersMutex);
   auto it = g_physicalBufferStructs.find(struct_va);
   bd::gpu::GuestBuffer *buf =
       (it != g_physicalBufferStructs.end()) ? it->second : nullptr;
-  cache.Store(struct_va, g_physicalBufferStructsGeneration.Now(), buf);
+  cache.Store(struct_va, g_physicalBufferStructsGeneration.Now(struct_va), buf);
   return buf;
 }
 

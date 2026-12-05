@@ -89,31 +89,44 @@ void BoundTargetScale(VideoState &s, float &kx, float &ky) {
 
 namespace {
 
+// Runs before every draw, so the common case costs little: InitializeTargetLocked
+// does nothing for a texture whose layout is known (it was uploaded, resolved
+// into or drawn), so it is called only for one that isn't, and the barriers are
+// built only for the sources that need one (a zeroed array of 16 barriers and 16
+// calls a draw were 3% of the render thread at 3,100 draws a frame,
+// 2026-12-05).
 void TransitionResolveSources(VideoState &s, const GuestTexture *rt,
                               const GuestTexture *ds) {
-  plume::RenderTextureBarrier sampled[16];
-  u32 sampled_count = 0;
+  GuestTexture *needing[16];
+  u32 needing_count = 0;
   for (GuestTexture *t : s.textures) {
+    if (!t)
+      continue;
     // A bound texture BD has not written yet (no upload, resolve or draw) is
     // still sampled through its bindless slot.
-    if (t && t != rt && t != ds)
+    if (t != rt && t != ds &&
+        t->layout == plume::RenderTextureLayout::UNKNOWN)
       InitializeTargetLocked(s, t);
-    GuestTexture *src = t ? t->sourceSurface : nullptr;
+    GuestTexture *src = t->sourceSurface;
     if (!src || src == t || !src->texture)
       continue;
     if (src == rt || src == ds)
       continue;
-    InitializeTargetLocked(s, src);
+    if (src->layout == plume::RenderTextureLayout::UNKNOWN)
+      InitializeTargetLocked(s, src);
     if (src->layout == plume::RenderTextureLayout::SHADER_READ)
       continue;
-    sampled[sampled_count++] = plume::RenderTextureBarrier(
-        src->texture, plume::RenderTextureLayout::SHADER_READ);
+    needing[needing_count++] = src;
     src->layout = plume::RenderTextureLayout::SHADER_READ;
   }
-  if (!sampled_count)
+  if (!needing_count)
     return;
+  plume::RenderTextureBarrier sampled[16];
+  for (u32 i = 0; i < needing_count; ++i)
+    sampled[i] = plume::RenderTextureBarrier(
+        needing[i]->texture, plume::RenderTextureLayout::SHADER_READ);
   s.command_list->barriers(plume::RenderBarrierStage::GRAPHICS, sampled,
-                           sampled_count);
+                           needing_count);
 }
 
 void TransitionTargetsToWrite(VideoState &s, GuestTexture *rt, GuestTexture *ds,

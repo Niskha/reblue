@@ -394,11 +394,20 @@ constexpr SettingOption kReflectionQuality[] = {
     {.text = "High",
      .num = static_cast<double>(static_cast<i32>(gpu::ReflectionQuality::High)),
      .key = gpu::ToString(gpu::ReflectionQuality::High)}};
-constexpr SettingOption kShadowQuality[] = {
-    {.text = "1x", .num = 1.0, .num2 = 1024},
-    {.text = "2x", .num = 2.0, .num2 = 2048},
-    {.text = "3x", .num = 3.0, .num2 = 4096},
-    {.text = "4x", .num = 4.0, .num2 = 8192}};
+// Shadow distance and the shadow map's size are rows of their own: the distance
+// sets how many objects the shadow pass draws, which is what costs frame rate
+// (half of a busy view's draws at 3x, 2026-12-05), while the map's size barely
+// does on a strong graphics card. The quality presets still set both.
+constexpr SettingOption kShadowDistance[] = {
+    {.text = "1x", .num = 1.0},
+    {.text = "2x", .num = 2.0},
+    {.text = "3x", .num = 3.0},
+    {.text = "4x", .num = 4.0}};
+constexpr SettingOption kShadowSharpness[] = {
+    {.text = "1024", .num = 1024},
+    {.text = "2048", .num = 2048},
+    {.text = "4096", .num = 4096},
+    {.text = "8192", .num = 8192}};
 // Quality Preset row: "Custom" (index kPresetCustom) is a read-only state
 // shown when the current settings match no bundle, never a selectable target.
 // Keys come from gpu::ToString so this row and the installer's tier buttons
@@ -770,18 +779,20 @@ constexpr SettingRow kGraphicsSettings[] = {
                      }},
      .options = kAniso,
      .count = OptCount(kAniso)},
-    {.label = "settings.graphics.shadow_quality.label",
+    {.label = "settings.graphics.shadow_distance.label",
      .group = "menu.header.detail",
-     .desc = "settings.graphics.shadow_quality.desc",
-     .binding = {.get = [] { return bd::cvars::Get().shadow_distance.Get(); },
-                 .setPair =
-                     [](double distance, double dimension) {
-                       return SetShadowQuality(distance,
-                                               static_cast<i32>(dimension));
-                     }},
+     .desc = "settings.graphics.shadow_distance.desc",
+     .binding = CvarRow<BdSetting<&cvars::Table::shadow_distance>>(),
      .ui = RowUi::SliderSteps,
-     .options = kShadowQuality,
-     .count = OptCount(kShadowQuality)},
+     .options = kShadowDistance,
+     .count = OptCount(kShadowDistance)},
+    {.label = "settings.graphics.shadow_sharpness.label",
+     .group = "menu.header.detail",
+     .desc = "settings.graphics.shadow_sharpness.desc",
+     .binding = CvarRow<BdSetting<&cvars::Table::shadow_dimension>>(),
+     .ui = RowUi::SliderSteps,
+     .options = kShadowSharpness,
+     .count = OptCount(kShadowSharpness)},
     {.label = "settings.graphics.reflections.label",
      .group = "menu.header.detail",
      .desc = "settings.graphics.reflections.desc",

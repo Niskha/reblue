@@ -41,6 +41,13 @@ function(reblue_embed_directory)
         set(source "${out_dir}/${ident}.cpp")
         set(input "${ARG_ROOT}/${rel}")
         file(SIZE "${input}" size)
+        # The size goes into embedded.h when CMake configures, the bytes into the
+        # asset's source when it builds: a file edited since the last configure
+        # was embedded whole but read at its old size, so an incremental build
+        # cut localization.toml short and every UI string fell back to its key
+        # (2026-12-05). Editing an embedded file now makes the build configure
+        # again.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
 
         add_custom_command(
             OUTPUT "${source}"

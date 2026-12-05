@@ -88,7 +88,10 @@ void KeepSlots(SlotIndices &indices, uint16_t slots,
 SetKey MakeKey(const SlotIndices &indices,
                const RecordingDescriptorSet &textures,
                const RecordingDescriptorSet &samplers) {
-  SetKey key{};
+  // Every word is written below (2 for each of the 16 slots' 3 dimensions and
+  // their samplers: the key's 128), so it isn't zeroed first: 1 KiB cleared on
+  // every draw that missed the last bind's sets.
+  SetKey key;
   size_t k = 0;
   for (uint32_t d = 0; d < kDimensions; ++d) {
     for (uint32_t i = 0; i < kSlots; ++i) {
@@ -100,6 +103,8 @@ SetKey MakeKey(const SlotIndices &indices,
     key[k++] = indices.samplers[i];
     key[k++] = samplers.generation(indices.samplers[i]);
   }
+  static_assert(std::tuple_size_v<SetKey> == 2 * kSlots * (kDimensions + 1),
+                "every word written");
   return key;
 }
 

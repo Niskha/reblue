@@ -31,24 +31,24 @@ TableGeneration g_registry_generation;
 void HostResourceHeap::Register(u32 guest_va, ResourceType type) {
   std::unique_lock lock(g_registry_mutex);
   g_registry[guest_va] = type;
-  g_registry_generation.Changed();
+  g_registry_generation.Changed(guest_va);
 }
 
 void HostResourceHeap::Unregister(u32 guest_va) {
   std::unique_lock lock(g_registry_mutex);
   if (g_registry.erase(guest_va))
-    g_registry_generation.Changed();
+    g_registry_generation.Changed(guest_va);
 }
 
 // Asked for every texture and buffer the game sets, draw after draw: a thread's answers are kept while
 // the registry is unchanged (gpu/lookup_cache.h).
 bool HostResourceHeap::IsRegistered(u32 guest_va) {
   thread_local LookupCache<bool> cache;
-  if (const bool *known = cache.Find(guest_va, g_registry_generation.Now()))
+  if (const bool *known = cache.Find(guest_va, g_registry_generation.Now(guest_va)))
     return *known;
   std::shared_lock lock(g_registry_mutex);
   const bool registered = g_registry.count(guest_va) != 0;
-  cache.Store(guest_va, g_registry_generation.Now(), registered);
+  cache.Store(guest_va, g_registry_generation.Now(guest_va), registered);
   return registered;
 }
 

@@ -410,7 +410,7 @@ GuestTexture *GetOrCreateNativeMirror(u32 guest_va, u32 name_va) {
     g_pending_native_destroy[Video::RetireSlot("native mirror")].push_back(
         std::move(it->second));
     g_native_mirrors.erase(it);
-    g_mirror_generation.Changed();
+    g_mirror_generation.Changed(guest_va);
   }
 
   xe::TextureFetch fetch;
@@ -472,7 +472,7 @@ GuestTexture *GetOrCreateNativeMirror(u32 guest_va, u32 name_va) {
   auto stored = std::unique_ptr<GuestTexture>(tex);
   GuestTexture *raw = stored.get();
   g_native_mirrors.emplace(guest_va, std::move(stored));
-  g_mirror_generation.Changed();
+  g_mirror_generation.Changed(guest_va);
   // A rebuild through NativeTexture::Replace passes no name and keeps the entry
   // the allocation registered, sequence included.
   if (name_va) {
@@ -558,12 +558,12 @@ GuestTexture *ResolveGuestTexture(u32 guest_va) {
   // small allocations. A thread's answers are kept while no mirror is added or
   // removed (gpu/lookup_cache.h): the game sets the same textures draw after draw.
   thread_local LookupCache<GuestTexture *> cache;
-  if (GuestTexture *const *known = cache.Find(guest_va, g_mirror_generation.Now()))
+  if (GuestTexture *const *known = cache.Find(guest_va, g_mirror_generation.Now(guest_va)))
     return *known;
   std::lock_guard<std::mutex> lock(g_mirror_mutex);
   auto it = g_native_mirrors.find(guest_va);
   GuestTexture *mirror = it != g_native_mirrors.end() ? it->second.get() : nullptr;
-  cache.Store(guest_va, g_mirror_generation.Now(), mirror);
+  cache.Store(guest_va, g_mirror_generation.Now(guest_va), mirror);
   return mirror;
 }
 
@@ -579,7 +579,7 @@ void EvictNativeTexture(u32 guest_va) {
   g_pending_native_destroy[Video::RetireSlot("native mirror")].push_back(
       std::move(it->second));
   g_native_mirrors.erase(it);
-  g_mirror_generation.Changed();
+  g_mirror_generation.Changed(guest_va);
   g_native_names.erase(guest_va);
 }
 

@@ -16,38 +16,53 @@
 
 namespace bd::gpu {
 
-// How many times a table has changed. The table's writers call Changed() under the table's lock, after
-// the change; a reader reads Now() under the same lock with its lookup, so an answer is tagged with the
-// state it came from.
+inline constexpr std::size_t kLookupSlots = 256;
+
+// A guest address's slot: resources are 16-byte aligned and often a fixed stride apart, so the low bits
+// are dropped and a multiplicative hash spreads the rest.
+constexpr std::size_t LookupSlotOf(std::uint32_t key) {
+  return static_cast<std::size_t>(((key >> 4) * 2654435761u) >> 16) & (kLookupSlots - 1);
+}
+
+// How many times each slot's keys have changed in a table. The table's writers call Changed(key) under
+// the table's lock, after the change; a reader reads Now(key) under the same lock with its lookup, so an
+// answer is tagged with the state it came from. Per slot, not per table: the game makes and frees
+// resources every frame, and one count for the whole table retired every answer at each, so the cache
+// mostly missed (2026-12-05); now a change retires only the answers in its key's slot.
 class TableGeneration {
 public:
-  std::uint64_t Now() const { return generation_.load(std::memory_order_acquire); }
-  void Changed() { generation_.fetch_add(1, std::memory_order_acq_rel); }
+  TableGeneration() {
+    for (auto &generation : generations_)
+      generation.store(1, std::memory_order_relaxed);
+  }
+  std::uint64_t Now(std::uint32_t key) const {
+    return generations_[LookupSlotOf(key)].load(std::memory_order_acquire);
+  }
+  void Changed(std::uint32_t key) { generations_[LookupSlotOf(key)].fetch_add(1, std::memory_order_acq_rel); }
 
 private:
-  std::atomic<std::uint64_t> generation_{1};
+  std::atomic<std::uint64_t> generations_[kLookupSlots];
 };
 
-// Answers looked up in a locked table, by key (a guest address), each with the generation it was looked
-// up at: one counts only while the table's generation is still that, so a change to the table, any
-// change, retires every answer at once. The game's render thread sets the same textures and buffers draw
-// after draw, and each was a locked hash lookup, two for a texture: about 8% of the thread's time
-// looking at the night village in Firefox (2026-12-05). Direct-mapped: a key's slot holds the last key
-// to land there. For one thread (thread_local); the generation is the only shared state.
-template <typename Value, std::size_t Slots = 256>
+// Answers looked up in a locked table, by key (a guest address), each with its slot's generation when it
+// was looked up: one counts only while that generation is unchanged, so a change to a key retires its
+// answer (and the answers of keys sharing its slot). The game's render thread sets the same textures and
+// buffers draw after draw, and each was a locked hash lookup, two for a texture: about 8% of the
+// thread's time looking at the night village in Firefox (2026-12-05). Direct-mapped, with the
+// generations' slots: a slot holds the last key to land there. For one thread (thread_local); the
+// generations are the only shared state.
+template <typename Value>
 class LookupCache {
-  static_assert(Slots > 0 && (Slots & (Slots - 1)) == 0, "a power of two");
-
 public:
-  // The answer for key while the table is at generation, or null.
+  // The answer for key while its slot is at generation (TableGeneration::Now(key)), or null.
   const Value *Find(std::uint32_t key, std::uint64_t generation) const {
-    const Entry &entry = entries_[SlotOf(key)];
+    const Entry &entry = entries_[LookupSlotOf(key)];
     return entry.generation == generation && entry.key == key ? &entry.value : nullptr;
   }
 
   // The answer looked up for key at generation (read under the table's lock with the lookup).
   void Store(std::uint32_t key, std::uint64_t generation, const Value &value) {
-    entries_[SlotOf(key)] = Entry{key, generation, value};
+    entries_[LookupSlotOf(key)] = Entry{key, generation, value};
   }
 
 private:
@@ -57,13 +72,7 @@ private:
     Value value{};
   };
 
-  // Guest resources are 16-byte aligned and often a fixed stride apart: the low bits are dropped and a
-  // multiplicative hash spreads the rest.
-  static std::size_t SlotOf(std::uint32_t key) {
-    return static_cast<std::size_t>(((key >> 4) * 2654435761u) >> 16) & (Slots - 1);
-  }
-
-  Entry entries_[Slots];
+  Entry entries_[kLookupSlots];
 };
 
 }  // namespace bd::gpu
