@@ -85,11 +85,24 @@ struct PresetBundle {
   ReflectionQuality reflectionQuality;
 };
 
+// Medium's shadows, the default's. In the browser the shadow distance decides
+// how many objects the shadow pass draws: at 3.0 nearly half of a busy view's
+// draws, each one through the game's recompiled culling and drawing code. 2.0
+// ran about 12% faster than 3.0 at the night village's walkway in Firefox
+// (docs/experiments/renderer.md in the re:Blue Web repository, 2026-12-05).
+#if defined(__EMSCRIPTEN__)
+inline constexpr f64 kMediumShadowDistance = 2.0;
+inline constexpr i32 kMediumShadowDimension = 2048;
+#else
+inline constexpr f64 kMediumShadowDistance = 3.0;
+inline constexpr i32 kMediumShadowDimension = 4096;
+#endif
+
 inline constexpr PresetBundle kPresets[kQualityPresetCount] = {
     /* Low    */ {1, 0, 16, 1.0, 1024, BloomQuality::Low,
                   ReflectionQuality::Low},
-    /* Medium */ {1, 4, 16, 3.0, 4096, BloomQuality::Medium,
-                  ReflectionQuality::Medium},
+    /* Medium */ {1, 4, 16, kMediumShadowDistance, kMediumShadowDimension,
+                  BloomQuality::Medium, ReflectionQuality::Medium},
     /* High   */ {2, 4, 16, 3.0, 4096, BloomQuality::High,
                   ReflectionQuality::High},
     /* Ultra  */ {2, 8, 16, 4.0, 8192, BloomQuality::High,
